@@ -5,7 +5,7 @@ import numpy as np
 
 from lucent import CountCalibrationConfig, SpatialData, test_hypothesis as run_test
 from lucent.spatial import directed_knn, positive_ranks
-from lucent.tier2 import within_contrast
+from lucent.tier2 import own_ligand_levels, within_contrast
 
 
 class StratifiedReferenceTests(unittest.TestCase):
@@ -33,7 +33,12 @@ class StratifiedReferenceTests(unittest.TestCase):
         for name, row in tier['readouts'].items():
             strata = data.anatomy
             if name == 'within_own_ligand':
-                strata = np.char.add(strata, (data.counts[:,0] > 0).astype(str))
+                raw = data.counts[:, 0]
+                median = np.median(raw[raw > 0])
+                levels = np.where(raw == 0, 'zero', np.where(raw <= median, 'low', 'high'))
+                strata = np.char.add(np.char.add(strata, '|own='), levels)
+                self.assertEqual(row['positive_median_cutoff'], median)
+                self.assertEqual(row['grouping'], 'graded')
             score = np.mean((l-l.mean()) * target[r])
             if name != 'full':
                 c = within_contrast(l, r, data.anatomy[s], strata)
@@ -68,5 +73,19 @@ class StratifiedReferenceTests(unittest.TestCase):
         np.testing.assert_array_equal(cluster.call_args.args[1], background)
         tier = out['tier2']
         self.assertEqual(tier['primary'], 'full')
-        self.assertEqual(set(tier['readouts']), {'full','within'})
+        self.assertEqual(set(tier['readouts']), {'full','within','within_own_ligand'})
         self.assertAlmostEqual(tier['readouts']['within']['score'],out['calibration']['score'])
+
+    def test_own_ligand_levels_use_the_full_pool_and_keep_ties_together(self):
+        for raw, expected, cutoff in [
+            ([1, 2, 2, 3, 7], ['low', 'low', 'low', 'high', 'high'], 2),
+            ([0, 1, 2, 3, 4], ['zero', 'low', 'low', 'high', 'high'], 2.5),
+            ([0, 0, 1, 2], ['zero', 'zero', 'detected', 'detected'], None),
+            ([0, 1, 1, 1, 4], ['zero', 'detected', 'detected', 'detected', 'detected'], None),
+            ([3, 3, 3, 3], ['detected'] * 4, None),
+            ([0, 0], ['zero', 'zero'], None),
+            ([], [], None),
+        ]:
+            levels, actual = own_ligand_levels(np.array(raw))
+            np.testing.assert_array_equal(levels, expected)
+            self.assertEqual(actual, cutoff)

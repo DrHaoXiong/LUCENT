@@ -35,6 +35,15 @@ def composition_strata(profiles, depth):
         labels[labels == tiny] = nearest
 
 
+def own_ligand_levels(raw):
+    """Split positive counts at the pool median when both positive groups have support."""
+    positive = raw[raw > 0]
+    median = float(np.median(positive)) if positive.size else None
+    if positive.size >= 4 and min(np.sum(positive <= median), np.sum(positive > median)) >= 2:
+        return np.where(raw == 0, 'zero', np.where(raw <= median, 'low', 'high')), median
+    return np.where(raw > 0, 'detected', 'zero'), None
+
+
 def within_contrast(ligand_edges, receiver_indices, sender_strata, receiver_strata):
     if not len(receiver_indices):
         return np.zeros(len(receiver_strata))
@@ -136,11 +145,12 @@ def evaluate(data, prepared, settings, backend, config, seed):
         primary = 'within'
     edge_labels = sender_labels[np.searchsorted(source, s)]
     output = dict(platform=platform, primary=primary, readouts={})
-    for name in (['full', 'within', 'within_own_ligand'] if platform == 'xenium' and same
+    for name in (['full', 'within', 'within_own_ligand'] if same
                  else ['full', 'within']):
         labels = receiver_labels
         if name == 'within_own_ligand':
-            labels = np.char.add(np.char.add(labels, '|own='), (raw_l[pool] > 0).astype(int).astype(str))
+            levels, cutoff = own_ligand_levels(raw_l[pool])
+            labels = np.char.add(np.char.add(labels.astype(str), '|own='), levels)
         c = (prepared['contrast'] if name == 'full' else
              within_contrast(ligand[s], ri, edge_labels, labels))
         strata = {str(label): dict(receivers=int(np.sum(labels == label)),
@@ -157,5 +167,8 @@ def evaluate(data, prepared, settings, backend, config, seed):
         if 'score' not in result:
             result['score'] = float(c @ receptor[pool]) if len(ri) else None
         output['readouts'][name] = dict(score=result['score'], strata=strata, calibration=result)
+        if name == 'within_own_ligand':
+            output['readouts'][name].update(positive_median_cutoff=cutoff,
+                                            grouping='graded' if cutoff is not None else 'detection')
     output['distance'] = scale_diagnostic(data, prepared, ligand, receptor, radii, zones)
     return output
