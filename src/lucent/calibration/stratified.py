@@ -1,0 +1,54 @@
+"""Shared spatial copula with a discrete marginal for each receiver stratum."""
+import numpy as np
+from scipy.special import ndtri
+
+from .copula import rectangle
+from .rectangles import fast_rectangle
+
+
+class StratifiedBackend:
+    def __init__(self, base, strata):
+        self.base = base
+        _, self.strata = np.unique(strata, return_inverse=True)
+        if self.strata.shape != (base.geom.n,):
+            raise ValueError('receiver strata must cover the full receiver pool')
+        self.rows = [np.flatnonzero(self.strata == s) for s in range(self.strata.max() + 1)]
+
+    def fit(self, raw):
+        values = np.union1d(0, raw)
+        labels = np.searchsorted(values, raw)
+        cdf = np.zeros((len(self.rows), len(values) + 1))
+        for s, rows in enumerate(self.rows):
+            frequencies = np.bincount(labels[rows], minlength=len(values))
+            cdf[s, 1:] = frequencies.cumsum() / len(rows)
+        i, j = self.base.geom.pairs.T
+        lo, hi = cdf[self.strata, labels], cdf[self.strata, labels + 1]
+        bounds = np.stack((lo[i], hi[i], lo[j], hi[j]))
+        keys = np.vstack((self.base.distance_ids, bounds.view(np.int64)))
+        _, first, weight = np.unique(keys, axis=1, return_index=True, return_counts=True)
+        limits = bounds[:, None, first]
+        rho = self.base.geom.rho[:, first]
+
+        def likelihood(indices, high_order=False):
+            kernel = rectangle if high_order else fast_rectangle
+            probabilities = self.base.probability(kernel, *limits, rho[indices],
+                                                  256 if high_order else None)
+            return np.log(probabilities) @ weight
+
+        scores = likelihood(slice(None))
+        best = np.argsort(-scores, kind='stable')[:2]
+        check = likelihood(best, True)
+        if (np.max(np.abs(check - scores[best])) > .02 or np.argmax(check) != 0
+                or scores[best[0]] - scores[best[1]] < 1e-7):
+            winner = np.argmax(likelihood(slice(None), True))
+        else:
+            winner = best[0]
+        return dict(shape=int(winner), values=values, cuts=ndtri(cdf[:, 1:-1]))
+
+    def bootstrap(self, fit, innovations):
+        field = self.base.project(fit, innovations)
+        counts = np.empty(field.shape, dtype=fit['values'].dtype)
+        for s, rows in enumerate(self.rows):
+            levels = np.searchsorted(fit['cuts'][s], field[rows], side='left')
+            counts[rows] = fit['values'][levels]
+        return counts

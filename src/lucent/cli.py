@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 from . import __version__, SpatialData, test_hypothesis, CountCalibrationConfig
 from .provenance import core_mapping, nominate_channels
+from .map_selection import add_options, run_map
 
 
 def read_table(path):
@@ -40,7 +41,8 @@ def main(argv=None):
     mapping = commands.add_parser('map', help='Construct a channel provenance ledger')
     for name in ('variants', 'genes', 'catalogue', 'output'):
         mapping.add_argument('--'+name, required=True, type=Path)
-    mapping.add_argument('--window-bp', type=int, default=50000)
+    mapping.add_argument('--window-bp', type=int, help='Core window in bp (default 50000)')
+    add_options(mapping)
     prepare = commands.add_parser('prepare-spatial', help='Convert a whole H5AD section and saved graph to NPZ')
     prepare.add_argument('--h5ad', required=True, type=Path)
     prepare.add_argument('--genes-file', required=True, type=Path, help='One measured gene ID per line, no header')
@@ -48,6 +50,10 @@ def main(argv=None):
     prepare.add_argument('--label-key', required=True, help='H5AD obs label column')
     prepare.add_argument('--coordinates-key', default='spatial', help='H5AD obsm key (default: spatial)')
     prepare.add_argument('--layer', help='H5AD raw-count layer (default: X)')
+    prepare.add_argument('--anatomy-key', help='Anatomical stratum in obs')
+    prepare.add_argument('--depth-key', help='Whole-assay count total in obs')
+    prepare.add_argument('--composition-key', help='Aligned composition matrix in obsm')
+    prepare.add_argument('--coordinates-um-key', help='Physical coordinates in micrometres in obsm')
     prepare.add_argument('--output', required=True, type=Path)
     report = commands.add_parser('report', help='Export an offline interactive report')
     report.add_argument('--input', required=True, type=Path)
@@ -56,7 +62,7 @@ def main(argv=None):
     try:
         if args.command == 'test':
             config = json.loads(args.config.read_text(encoding='utf-8-sig'))
-            allowed = {'ligand','receptor','sender_label','receiver_label','seed','threads','inner_draws','outer_draws'}
+            allowed = {'ligand','receptor','sender_label','receiver_label','seed','threads','inner_draws','outer_draws','tier2'}
             if set(config)-allowed:
                 raise ValueError('unknown config keys: '+', '.join(sorted(set(config)-allowed)))
             calibration = CountCalibrationConfig(inner_draws=config.pop('inner_draws',999),
@@ -73,6 +79,8 @@ def main(argv=None):
             section = cfg.pop('section')
             groups = {}
             for h in cfg.pop('hypotheses'):
+                if 'tier2' in h:
+                    raise ValueError('batch uses the common-marginal reference. Use lucent test for a stratified hypothesis.')
                 key = (h['receptor'], h['receiver_label'])
                 hypotheses = groups.setdefault(key, {})
                 if h['id'] in hypotheses:
@@ -92,16 +100,23 @@ def main(argv=None):
                        software_version=__version__, input_sha256=input_sha,
                        config_sha256=hashlib.sha256(config_bytes).hexdigest()))
         elif args.command == 'map':
-            mapped = core_mapping(read_table(args.variants), read_table(args.genes), window_bp=args.window_bp)
-            channels, ledger = nominate_channels(mapped, read_table(args.catalogue))
-            write_json(args.output, {'channels': channels, 'genetic_links': ledger, 'mapping_records': mapped})
+            if any(getattr(args, key) is not None for key in ('locus', 'loci_file', 'variant', 'region',
+                    'build', 'mapping_mode', 'evidence', 'source', 'tissue', 'min_score', 'min_pip',
+                    'rule', 'export_rule')):
+                run_map(args, read_table, write_json)
+            else:
+                window = 50000 if args.window_bp is None else args.window_bp
+                mapped = core_mapping(read_table(args.variants), read_table(args.genes), window_bp=window)
+                channels, ledger = nominate_channels(mapped, read_table(args.catalogue))
+                write_json(args.output, {'channels': channels, 'genetic_links': ledger, 'mapping_records': mapped})
         elif args.command == 'prepare-spatial':
             from .prepare import prepare_h5ad_section
             genes = [line.strip() for line in args.genes_file.read_text(encoding='utf-8-sig').splitlines()
                      if line.strip() and not line.lstrip().startswith('#')]
             prepare_h5ad_section(args.h5ad, genes, args.graph, args.output,
                                  label_key=args.label_key, coordinates_key=args.coordinates_key,
-                                 layer=args.layer)
+                                 layer=args.layer, anatomy_key=args.anatomy_key, depth_key=args.depth_key,
+                                 composition_key=args.composition_key, coordinates_um_key=args.coordinates_um_key)
         else:
             from .report.exporter import main as export
             return export(['--input',str(args.input),'--output',str(args.output)])

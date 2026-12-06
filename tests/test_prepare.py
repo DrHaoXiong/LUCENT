@@ -23,16 +23,24 @@ class H5adPreparationTests(unittest.TestCase):
                 var=pd.DataFrame(index=['L','R','unused']),
                 obsm={'spatial':np.array([[0.,0.],[1.,0.],[0.,1.],[1.,1.]])})
             a.layers['raw_counts']=csr_matrix(counts*2)
+            a.obs['anatomy'] = ['core','core','outer','outer']
+            a.obs['depth'] = counts.sum(axis=1)
+            a.obsm['abundance'] = np.array([[1,0],[2,1],[0,1],[1,1]])
             a.write_h5ad(root/'section.h5ad')
             sender=np.array([0,1,2,3]); receiver=np.array([2,3,0,1])
             np.savez(root/'graph.npz',unit_ids=np.array(['c1','c2','c3','c4']),
                      sender_index=sender,receiver_index=receiver)
             prepare_h5ad_section(root/'section.h5ad',['R','L'],root/'graph.npz',
-                                 root/'out.npz',label_key='type')
+                                 root/'out.npz',label_key='type', anatomy_key='anatomy',
+                                 depth_key='depth', coordinates_um_key='spatial', composition_key='abundance')
             data=SpatialData.load(root/'out.npz')
             np.testing.assert_array_equal(data.counts,counts[:,[1,0]])
             np.testing.assert_array_equal(data.sender,sender)
             np.testing.assert_array_equal(data.receiver,receiver)
+            np.testing.assert_array_equal(data.anatomy, a.obs['anatomy'])
+            np.testing.assert_array_equal(data.total_depth, counts.sum(axis=1))
+            np.testing.assert_array_equal(data.composition, a.obsm['abundance'])
+            np.testing.assert_array_equal(data.coordinates_um, a.obsm['spatial'])
             with np.load(root/'out.npz',allow_pickle=False) as z:
                 np.testing.assert_array_equal(z['unit_ids'],a.obs_names.to_numpy())
             h=prepare_hypothesis(data,'L','R','a','b')

@@ -37,6 +37,8 @@ lucent map --variants qualified_variants.tsv --genes genes.tsv \
   --catalogue channels.tsv --output outputs/provenance.json
 ```
 
+   See [locus selection and external functional evidence](docs/map-selection.md) to select your own loci, import signal-to-gene or variant-to-gene links, and export a reproducible nomination rule.
+
 3. Supply whole-section counts, coordinates, annotations and directed neighbour edges. Calibrate an ordered hypothesis:
 
 ```bash
@@ -52,6 +54,8 @@ lucent report --input report_bundle.json --output outputs/report
 Follow the [practical tutorial](docs/tutorial.md) for an end-to-end example and spatial input preparation. See [input formats](docs/inputs.md) for the complete input requirements. The Python API exposes the same mapping and calibration routines.
 
 For an annotated H5AD section and an existing whole-section graph, install `.[h5ad]` and use `lucent prepare-spatial` to create `section.npz`. Prepared NPZ inputs do not require this optional dependency.
+
+For a selected interface, use the optional [stratified receiver reference](docs/stratified-reference.md) to assess coordination after accounting for measured tissue gradients.
 
 ## Statistical workflow
 

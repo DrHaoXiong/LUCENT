@@ -7,7 +7,8 @@ from .spatial import SpatialData
 
 
 def prepare_h5ad_section(h5ad_path, genes, graph_path, output, *,
-                         label_key, coordinates_key='spatial', layer=None):
+                         label_key, coordinates_key='spatial', layer=None, anatomy_key=None,
+                         depth_key=None, composition_key=None, coordinates_um_key=None):
     """Save selected measured genes while retaining every section observation.
 
     The graph must carry observation IDs in H5AD order and directed indices;
@@ -59,15 +60,26 @@ def prepare_h5ad_section(h5ad_path, genes, graph_path, output, *,
         subset = a[:, genes]
         counts = subset.X if layer is None else subset.layers[layer]
         counts = counts.toarray() if hasattr(counts, 'toarray') else np.asarray(counts)
+        optional = {}
+        if anatomy_key is not None:
+            if anatomy_key not in a.obs or a.obs[anatomy_key].isna().any():
+                raise ValueError('anatomy key must identify a complete obs column')
+            optional['anatomy'] = a.obs[anatomy_key].to_numpy(dtype=str)
+        if depth_key is not None:
+            optional['total_depth'] = a.obs[depth_key].to_numpy(dtype=float)
+        for name, key in [('composition', composition_key), ('coordinates_um', coordinates_um_key)]:
+            if key is not None:
+                matrix = a.obsm[key]
+                optional[name] = matrix.toarray() if hasattr(matrix, 'toarray') else np.asarray(matrix)
         data = SpatialData(counts, np.asarray(genes, dtype=str),
                            np.asarray(a.obsm[coordinates_key]),
-                           a.obs[label_key].to_numpy(dtype=str), sender, receiver)
+                           a.obs[label_key].to_numpy(dtype=str), sender, receiver, **optional)
         output.parent.mkdir(parents=True, exist_ok=True)
         with output.open('xb') as handle:
             np.savez_compressed(handle, counts=data.counts, genes=data.genes,
                                 coordinates=data.coordinates, labels=data.labels,
                                 sender=data.sender, receiver=data.receiver,
-                                unit_ids=unit_ids)
+                                unit_ids=unit_ids, **optional)
     finally:
         a.file.close()
     return output

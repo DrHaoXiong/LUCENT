@@ -19,6 +19,10 @@ class SpatialData:
     labels: np.ndarray
     sender: np.ndarray
     receiver: np.ndarray
+    anatomy: np.ndarray | None = None
+    composition: np.ndarray | None = None
+    total_depth: np.ndarray | None = None
+    coordinates_um: np.ndarray | None = None
 
     def __post_init__(self):
         self.counts = np.asarray(self.counts)
@@ -48,12 +52,40 @@ class SpatialData:
         pairs = np.column_stack((self.sender, self.receiver))
         if np.any(self.sender == self.receiver) or len(np.unique(pairs, axis=0)) != len(pairs):
             raise ValueError('edges must be distinct directed non-self edges')
+        if self.anatomy is not None:
+            self.anatomy = np.asarray(self.anatomy)
+            if (self.anatomy.shape != (n,) or self.anatomy.dtype.kind not in 'US'
+                    or any(not name.strip() for name in self.anatomy.astype(str))):
+                raise ValueError('anatomy must contain a named stratum for each observation')
+            self.anatomy = self.anatomy.astype(str)
+        if self.total_depth is not None:
+            self.total_depth = np.asarray(self.total_depth, dtype=float)
+            if (self.total_depth.shape != (n,) or not np.isfinite(self.total_depth).all()
+                    or np.any(self.total_depth < self.counts.sum(axis=1, dtype=float))):
+                raise ValueError('total_depth must cover all measured counts for each observation')
+        if self.composition is not None:
+            self.composition = np.asarray(self.composition, dtype=float)
+            if (self.composition.ndim != 2 or len(self.composition) != n
+                    or not np.isfinite(self.composition).all() or np.any(self.composition < 0)
+                    or np.any(self.composition.sum(axis=1) <= 0)):
+                raise ValueError('composition requires nonnegative abundances and a positive row total')
+        if self.coordinates_um is not None:
+            self.coordinates_um = np.asarray(self.coordinates_um, dtype=float)
+            if self.coordinates_um.shape != (n, 2) or not np.isfinite(self.coordinates_um).all():
+                raise ValueError('coordinates_um must be a finite n-by-2 array in micrometres')
+        # Keep np.savez(..., **vars(section)) pickle-free for older callers.
+        for name in ('anatomy', 'composition', 'total_depth', 'coordinates_um'):
+            if getattr(self, name) is None:
+                delattr(self, name)
 
     @classmethod
     def load(cls, path: str | Path):
         with np.load(path, allow_pickle=False) as z:
-            return cls(**{key: z[key] for key in
-                         ('counts', 'genes', 'coordinates', 'labels', 'sender', 'receiver')})
+            required = ('counts', 'genes', 'coordinates', 'labels', 'sender', 'receiver')
+            optional = ('anatomy', 'composition', 'total_depth', 'coordinates_um')
+            fields = {key: z[key] for key in required}
+            fields.update({key: z[key] for key in optional if key in z.files})
+            return cls(**fields)
 
 
 def directed_knn(coordinates, k=8):
@@ -117,7 +149,7 @@ def prepare_hypothesis(data, ligand, receptor, sender_label, receiver_label):
 
 
 def test_hypothesis(data, ligand, receptor, sender_label, receiver_label, *, seed,
-                    config=None, threads=4):
+                    config=None, threads=4, tier2=None):
     """Evaluate one ordered hypothesis using bootstrap-refitted count calibration."""
     if not isinstance(seed, int) or seed < 0:
         raise ValueError('seed must be a nonnegative integer')
@@ -125,16 +157,27 @@ def test_hypothesis(data, ligand, receptor, sender_label, receiver_label, *, see
         raise ValueError('threads must be a positive integer')
     prepared = prepare_hypothesis(data, ligand, receptor, sender_label, receiver_label)
     summary = prepared['summary']
+    if tier2 is not None:
+        from .tier2 import evaluate, validate_options
+        settings = validate_options(data, tier2)
+        if config is not None and config.method != 'raw-count-refit':
+            raise ValueError('Tier 2 uses the raw-count-refit calibration')
     if not summary['n_edges'] or summary['n_receiver'] <= 8:
-        return {'hypothesis': summary, 'seed': str(seed),
+        output = {'hypothesis': summary, 'seed': str(seed),
                 'calibration': {'evaluable': False, 'score': summary['centered_score'], 'p': None,
                                 'reason': 'NO_EDGES' if not summary['n_edges'] else 'RECEIVER_POOL_TOO_SMALL'}}
+        if tier2 is not None:
+            output['tier2'] = evaluate(data, prepared, settings, None, config, seed)
+        return output
     xy = prepared['coordinates']
     model = LazyGeometryModel(xy, GRID_FRACTIONS, GRID_RANGES)
     backend = CPUBackend(CountGeometry(xy, model), threads)
     try:
         result = calibrate_count_reference(prepared['raw'], prepared['contrast'], prepared['values'],
                                            prepared['outside'], backend, seed=seed, config=config)
+        output = {'hypothesis': summary, 'seed': str(seed), 'calibration': result}
+        if tier2 is not None:
+            output['tier2'] = evaluate(data, prepared, settings, backend, config, seed)
     finally:
         backend.close()
-    return {'hypothesis': summary, 'seed': str(seed), 'calibration': result}
+    return output

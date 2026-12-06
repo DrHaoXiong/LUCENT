@@ -76,18 +76,23 @@ def core_mapping(variants, genes, *, window_bp=50_000):
     for locus_id, members in groups.items():
         if len({str(v['chrom']) for v in members}) != 1:
             raise ValueError('a locus must lie on one chromosome')
-        candidates = []
+        chrom_genes = by_chrom.get(str(members[0]['chrom']), [])
+        lower = min(v['position'] for v in members) - window_bp
+        upper = max(v['position'] for v in members) + window_bp
+        nearby = [g for g in chrom_genes if g['end'] >= lower and g['start'] <= upper]
+        selected = []
         for variant in members:
             position = variant['position']
-            for gene in by_chrom.get(str(variant['chrom']), []):
+            for gene in nearby:
                 distance = max(gene['start']-position, position-gene['end'], 0)
-                candidates.append((distance, variant, gene))
-        selected = [x for x in candidates if x[0] <= window_bp]
+                if distance <= window_bp:
+                    selected.append((distance, variant, gene))
         fallback = not selected
         if fallback:
             # Nearest gene(s) for each eligible variant in a locus with no window link.
             for variant in members:
-                options = [x for x in candidates if x[1]['variant_id'] == variant['variant_id']]
+                pos = variant['position']
+                options = [(max(g['start']-pos, pos-g['end'], 0), variant, g) for g in chrom_genes]
                 if options:
                     minimum = min(x[0] for x in options)
                     selected.extend(x for x in options if x[0] == minimum)
