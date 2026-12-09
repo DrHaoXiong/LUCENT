@@ -12,14 +12,14 @@ from .core import observed, seed
 from .sequential import sample
 
 
-def _initialize(path, section, groups, threads):
+def _initialize(path, section, groups, threads, sampler):
     from . import optimized_session
     global _data, _section, _groups, _threads, _session, _contexts, _key, _prepared
     _data = SpatialData.load(path)
     _section, _groups, _threads = section, groups, threads
     resources = ExitStack()
     Finalize(None, resources.close, exitpriority=10)
-    _session = resources.enter_context(optimized_session())
+    _session = resources.enter_context(optimized_session(sampler=sampler))
     _contexts = resources.enter_context(ExitStack())
     _key = None
 
@@ -28,6 +28,7 @@ def _group(key):
     global _key, _prepared
     if key != _key:
         _contexts.close()
+        _prepared = None
         _key = None
         _prepared = _contexts.enter_context(_session._prepare(_data, *key, _groups[key], _threads))
         _key = key
@@ -103,7 +104,7 @@ def _deep_results(pool, key, promoted, k, prefix, deep, target, workers, block_s
 
 def calibrate_batch(section_path, section, groups, *, workers=1, large_pool_blas_threads=1,
                     block_size=128, shallow=(999, 1999), deep=(39999, 19999),
-                    target=20, cutoff=.02):
+                    target=20, cutoff=.02, sampler="eigen"):
     """Return ordered two-stage rows for {(receptor, region): {id: (ligand, sender)}}.
 
     Workers load the same full-section NPZ. Positive hypothesis IDs must be
@@ -124,17 +125,20 @@ def calibrate_batch(section_path, section, groups, *, workers=1, large_pool_blas
         raise ValueError("Supply nonempty receiver groups and distinct section-wide hypothesis IDs")
     if not ids:
         return []
+    # Schedule nearby work on the same receiver pool, then restore caller order.
+    ordered_keys = sorted(groups, key=lambda key: key[1])
     if workers == 1:
         data = SpatialData.load(section_path)
-        with optimized_session() as session:
-            return [row for key, hs in groups.items() for row in session.calibrate_group(
-                data, section, *key, hs, large_pool_blas_threads=large_pool_blas_threads,
-                shallow=shallow, deep=deep, target=target, cutoff=cutoff)]
+        with optimized_session(sampler=sampler) as session:
+            by_id = {row["id"]: row for key in ordered_keys for row in session.calibrate_group(
+                data, section, *key, groups[key], large_pool_blas_threads=large_pool_blas_threads,
+                shallow=shallow, deep=deep, target=target, cutoff=cutoff)}
+            return [by_id[i] for i in ids]
     with ProcessPoolExecutor(workers, mp_context=mp.get_context("spawn"), initializer=_initialize,
-                             initargs=(section_path, section, groups, large_pool_blas_threads)) as pool:
+                             initargs=(section_path, section, groups, large_pool_blas_threads, sampler)) as pool:
         tasks = {key: pool.submit(_screen, key, shallow, deep, target, cutoff, block_size)
-                 for key in groups}
-        rows = []
+                 for key in ordered_keys}
+        by_id = {}
         for key, task in tasks.items():
             first, promoted, k, prefix = task.result()
             second = {}
@@ -143,6 +147,6 @@ def calibrate_batch(section_path, section, groups, *, workers=1, large_pool_blas
                 second = dict(zip(promoted, results, strict=True))
             for i, identity in enumerate(groups[key]):
                 result = second.get(i)
-                rows.append(dict(id=identity, shallow=first[i], deep=result,
-                                 family_input=result.p if result else 1.))
-    return rows
+                by_id[identity] = dict(id=identity, shallow=first[i], deep=result,
+                                       family_input=result.p if result else 1.)
+    return [by_id[i] for i in ids]

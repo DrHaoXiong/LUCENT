@@ -5,14 +5,25 @@ from scipy.special import ndtr
 from .threaded import ThreadedBackend
 
 class CPUBackend(ThreadedBackend):
-    def __init__(self,geom,threads=4,*,large_pool_blas_threads=8):
+    def __init__(self,geom,threads=4,*,large_pool_blas_threads=8,sampler="eigen"):
         if type(large_pool_blas_threads) is not int or large_pool_blas_threads < 1:
             raise ValueError("large_pool_blas_threads must be a positive integer")
+        if sampler not in ("eigen", "cuda-cholesky"):
+            raise ValueError("Unknown Gaussian field sampler")
+        self.cuda = None
+        if sampler == "cuda-cholesky":
+            from .cuda_cholesky import CudaCholesky
+            if getattr(geom, "cuda_sampler", None) is None:
+                geom.cuda_sampler = CudaCholesky(geom.model)
+            self.cuda = geom.cuda_sampler
+        self.split_innovations = self.cuda is not None
         super().__init__(geom,threads);self.spectral={}
         self.projection_threads = 1 if geom.n <= 768 else large_pool_blas_threads
     def project(self,fit,eps):
         index=fit['shape'];shape=self.geom.model.shapes[index]
         if shape.group==0:z=eps
+        elif self.cuda is not None:
+            z = self.cuda.project(shape, eps)
         else:
             if index not in self.spectral:self.spectral[index]=(self.geom.model.bases[shape.group],np.sqrt(shape.eigenvalues))
             basis,root=self.spectral[index]

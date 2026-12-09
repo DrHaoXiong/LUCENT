@@ -9,6 +9,7 @@ from .rectangles import fast_rectangle
 class StratifiedBackend:
     def __init__(self, base, strata):
         self.base = base
+        self.split_innovations = getattr(base, "split_innovations", False)
         _, self.strata = np.unique(strata, return_inverse=True)
         if self.strata.shape != (base.geom.n,):
             raise ValueError('receiver strata must cover the full receiver pool')

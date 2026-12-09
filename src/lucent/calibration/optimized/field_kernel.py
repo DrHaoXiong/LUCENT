@@ -5,6 +5,7 @@ import subprocess
 
 import numpy as np
 from scipy.special import cython_special
+from ..refit import innovations
 
 
 def _pointer(array):
@@ -123,7 +124,7 @@ class FieldKernel:
         complete = np.zeros_like(hits)
         physical = 0
         for u in range(begin,end):
-            eps = rc._rng(group_seed,"outer",u).normal(size=(len(raw),1))
+            eps = innovations(backend, fit, rc._rng(group_seed,"outer",u), len(raw), 1)
             outer = backend.bootstrap(fit,eps)
             field = rc.positive_ecdf(outer,values,outside)
             t = np.array([rc._score(c,field)[0] for c in coeff])
@@ -141,7 +142,7 @@ class FieldKernel:
                 if self.small_first and len(active)==1 and k[active[0]]==0 and done<56:
                     size = 8 if done==0 else (16 if done==8 else 32)
                 size = min(size,r-done)
-                eps = rng.normal(size=(size,len(raw))).T
+                eps = innovations(backend, refit, rng, len(raw), size)
                 projected = self.project(backend,refit,eps)
                 if len(active)==1:
                     x = self.transform(refit,projected,coeff[active[0]])[None,:]

@@ -149,7 +149,7 @@ def prepare_hypothesis(data, ligand, receptor, sender_label, receiver_label):
 
 
 def test_hypothesis(data, ligand, receptor, sender_label, receiver_label, *, seed,
-                    config=None, threads=4, tier2=None):
+                    config=None, threads=4, tier2=None, sampler="eigen"):
     """Evaluate one ordered hypothesis using bootstrap-refitted count calibration."""
     if not isinstance(seed, int) or seed < 0:
         raise ValueError('seed must be a nonnegative integer')
@@ -171,7 +171,7 @@ def test_hypothesis(data, ligand, receptor, sender_label, receiver_label, *, see
         return output
     xy = prepared['coordinates']
     model = LazyGeometryModel(xy, GRID_FRACTIONS, GRID_RANGES)
-    backend = CPUBackend(CountGeometry(xy, model), threads)
+    backend = CPUBackend(CountGeometry(xy, model), threads, sampler=sampler)
     try:
         result = calibrate_count_reference(prepared['raw'], prepared['contrast'], prepared['values'],
                                            prepared['outside'], backend, seed=seed, config=config)

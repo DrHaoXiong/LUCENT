@@ -8,7 +8,7 @@ import hashlib
 
 import numpy as np
 from scipy.integrate import quad
-from scipy.spatial.distance import cdist
+from scipy.spatial.distance import pdist
 from scipy.special import ndtr, ndtri
 
 GRID_FRACTIONS = (0., .25, .5, .75, .9, .97, .99, .999)
@@ -66,19 +66,22 @@ class CountGeometry:
         self.coordinates = np.asarray(coordinates, float)
         self.model = gaussian_model
         self.n = len(coordinates)
-        distance = cdist(self.coordinates, self.coordinates)
-        i, j = np.triu_indices(self.n, 1)
-        order = np.argsort(distance[i, j], kind='stable')
-        if len(i) <= 2048:
-            chosen = np.arange(len(i))
+        distance = pdist(self.coordinates)
+        if distance.size <= 2048:
+            chosen = np.arange(distance.size)
         else:
+            # pdist follows the original upper-triangle row order, including distance ties.
+            order = np.argsort(distance, kind='stable')
             near = order[:1024]
             remaining = order[1024:]
             fingerprint = hashlib.sha256(self.coordinates.astype('<f8').tobytes()).digest()
             gen = np.random.Generator(np.random.PCG64DXSM(int.from_bytes(fingerprint[:16], 'little')))
             chosen = np.r_[near, gen.choice(remaining, size=1024, replace=False)]
-        self.pairs = np.column_stack([i[chosen], j[chosen]])
-        self.distance = distance[i[chosen], j[chosen]]
+        rows = np.arange(self.n, dtype=np.int64)
+        offsets = rows * (2*self.n - rows - 1) // 2
+        i = np.searchsorted(offsets, chosen, side="right") - 1
+        self.pairs = np.column_stack((i, i + 1 + (chosen - offsets[i])))
+        self.distance = distance[chosen]
         self.rho = np.array([np.zeros(len(chosen)) if s.fraction == 0 else
                              s.fraction*np.exp(-self.distance/(gaussian_model.scale*s.range_multiplier))
                              for s in gaussian_model.shapes])

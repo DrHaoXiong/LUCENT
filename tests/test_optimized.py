@@ -25,6 +25,25 @@ from lucent.spatial import SpatialData, prepare_hypothesis
                      and "avx2" in Path("/proc/cpuinfo").read_text().split(),
                      "Linux x86-64 AVX2 kernels")
 class OptimizedReplay(unittest.TestCase):
+    def test_batch_restores_input_order_across_receiver_labels(self):
+        from lucent.calibration.optimized.batch import calibrate_batch
+        x = np.tile(np.arange(6), 12)
+        rows = np.arange(len(x))
+        labels = np.where(rows < 36, "Z", "A")
+        data = SpatialData(np.column_stack((x, x//2, x)), ["L", "R", "R2"],
+                           np.column_stack((x, rows//6)), labels, rows,
+                           (rows//36)*36 + (rows+6)%36)
+        groups = {("R","Z"): {12:("L","Z")}, ("R","A"): {3:("L","A")},
+                  ("R2","Z"): {9:("L","Z")}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"pool.npz"
+            np.savez(path, **vars(data))
+            settings = dict(shallow=(7,5), deep=(7,5), target=1, cutoff=1.)
+            serial = calibrate_batch(path, "section", groups, **settings)
+            parallel = calibrate_batch(path, "section", groups, workers=2, **settings)
+        self.assertEqual([row["id"] for row in serial], [12,3,9])
+        self.assertEqual(serial, parallel)
+
     def test_retirement_invalidates_lookahead_in_the_same_block(self):
         # Deliberately make the second contrast's score depend on the active set.
         # Its valid hits occur only after the first contrast has stopped.

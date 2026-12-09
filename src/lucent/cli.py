@@ -34,6 +34,9 @@ def main(argv=None):
     batch.add_argument('--input', required=True, type=Path, help='Full-section NPZ')
     batch.add_argument('--config', required=True, type=Path, help='Positive hypotheses and budgets JSON')
     batch.add_argument('--output', required=True, type=Path)
+    for command in (test, batch):
+        command.add_argument('--sampler', choices=('eigen', 'cuda-cholesky'), default='eigen',
+                             help='Gaussian field sampler (default: eigen on CPU)')
     batch.add_argument('--workers', type=int, default=1, help='Outer worker processes')
     batch.add_argument('--large-pool-blas-threads', type=int, default=1,
                        help='BLAS projection threads per worker for pools above 768 points')
@@ -67,7 +70,9 @@ def main(argv=None):
                 raise ValueError('unknown config keys: '+', '.join(sorted(set(config)-allowed)))
             calibration = CountCalibrationConfig(inner_draws=config.pop('inner_draws',999),
                                                   outer_draws=config.pop('outer_draws',1999))
-            result = test_hypothesis(SpatialData.load(args.input), config=calibration, **config)
+            result = test_hypothesis(SpatialData.load(args.input), config=calibration,
+                                     sampler=args.sampler, **config)
+            result['sampler'] = args.sampler
             result['software_version'] = __version__
             result['input_sha256'] = hashlib.sha256(args.input.read_bytes()).hexdigest()
             result['config_sha256'] = hashlib.sha256(args.config.read_bytes()).hexdigest()
@@ -92,12 +97,12 @@ def main(argv=None):
                 input_sha = hashlib.file_digest(handle, 'sha256').hexdigest()
             rows = calibrate_batch(args.input, section, groups, workers=args.workers,
                                    large_pool_blas_threads=args.large_pool_blas_threads,
-                                   block_size=args.block_size, **cfg)
+                                   block_size=args.block_size, sampler=args.sampler, **cfg)
             records = [dict(row, shallow=asdict(row['shallow']),
                             deep=asdict(row['deep']) if row['deep'] else None) for row in rows]
             write_json(args.output, dict(section=section, rows=records, workers=args.workers,
                        large_pool_blas_threads=args.large_pool_blas_threads, block_size=args.block_size,
-                       software_version=__version__, input_sha256=input_sha,
+                       software_version=__version__, input_sha256=input_sha, sampler=args.sampler,
                        config_sha256=hashlib.sha256(config_bytes).hexdigest()))
         elif args.command == 'map':
             if any(getattr(args, key) is not None for key in ('locus', 'loci_file', 'variant', 'region',
@@ -120,7 +125,7 @@ def main(argv=None):
         else:
             from .report.exporter import main as export
             return export(['--input',str(args.input),'--output',str(args.output)])
-    except (ValueError, KeyError, OSError) as exc:
+    except (ValueError, KeyError, OSError, RuntimeError) as exc:
         print(f'lucent: {exc}', file=sys.stderr)
         return 2
     print(args.output)

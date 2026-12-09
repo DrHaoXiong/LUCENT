@@ -88,6 +88,23 @@ LUCENT software is released under the [MIT License](LICENSE). Third-party inputs
 python -m unittest discover -s tests -v
 ```
 
+## Optional CUDA Cholesky sampling
+
+With a CUDA 12 runtime, cuBLAS, cuSOLVER and an NVIDIA GPU, install
+`pip install '.[cuda12]'` and append `--sampler cuda-cholesky` to a
+`lucent test` or `lucent batch` command. Start with `--workers 1` for a
+single GPU. Each worker holds its own device factors. In Python, pass
+`sampler="cuda-cholesky"` to `test_hypothesis`, `optimized_session` or
+`calibrate_batch`.
+
+The GPU factors the exponential spatial kernel once per visited range in a
+receiver group and applies it to batches of independent normal draws in
+float64. An independent site-level draw adds the fitted nugget variance.
+Count fitting, scoring and stopping rules run on the CPU. The default CPU
+eigensampler and CUDA sampler target the same covariance and use different
+Monte Carlo realizations for the same seed. Record the sampler along with
+the seed to reproduce a run.
+
 ## Grouped two-stage calibration
 
 The optional Python API builds the four optimized RC1 kernels and routines on x86-64 Linux or WSL2. Install GCC with OpenMP and glibc development libraries on an AVX2-capable CPU. The standard CLI uses the fixed-budget reference implementation.
@@ -110,6 +127,11 @@ with optimized_session() as session:
 Each budget gives the inner and maximum outer draws. Hypotheses sharing a receptor and receiving region reuse simulated fields and outer refits. The native kernels accelerate likelihood-grid evaluation, the 256-node check, discretization and positive-rank scoring. Each row records shallow and, on promotion, independently seeded deep tail counts, draws and sequential p-value. To compute BH and BY across a section, collect rows for every eligible positive hypothesis and call `adjust_family(full_family_ids, eligible_positive_ids, rows)` with the complete original family. Nonpromoted and ineligible entries contribute 1 to adjustment.
 
 ### Parallel section batches
+
+Batch calibration schedules receptor groups by receiver label. Each worker
+reuses the most recent pool's fitting pairs and spatial factors when the
+section and ordered coordinates match. Each receptor keeps its own count
+fit and bootstrap refits. Output follows the original hypothesis-group order.
 
 On the same supported Linux platforms, `lucent batch` accepts a full-section NPZ and a JSON list of eligible positive hypotheses. Use the original section, labels, gene identifiers and hypothesis ID types to reproduce the corresponding grouped random streams.
 

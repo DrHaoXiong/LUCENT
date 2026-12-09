@@ -40,7 +40,10 @@ def _function(lib, name, args, result=None):
 
 
 class _Session:
-    def __init__(self, directory):
+    def __init__(self, directory, sampler):
+        self.sampler = sampler
+        self.geometry = None
+        self.geometry_section = None
         self.grid = _library(directory, "grid")
         self.bounds = _library(directory, "bounds")
         self.quad = _library(directory, "quadrature", vector=True)
@@ -70,6 +73,22 @@ class _Session:
                              (section, receptor, receiver_label), backend, fitted, refit,
                              fields.score, round_sampler=fields.rounds, **settings)
 
+    def _release_geometry(self):
+        if self.geometry is not None:
+            # Model shapes refer back to the model. Release large bases before GC.
+            self.geometry.model._decompositions.clear()
+            self.geometry = None
+            self.geometry_section = None
+
+    def _receiver_geometry(self, data, xy):
+        if self.geometry_section is data and np.array_equal(self.geometry.coordinates, xy):
+            return self.geometry
+        self._release_geometry()
+        model = LazyGeometryModel(xy, GRID_FRACTIONS, GRID_RANGES)
+        self.geometry = CountGeometry(xy, model)
+        self.geometry_section = data
+        return self.geometry
+
     @contextmanager
     def _prepare(self, data, receptor, receiver_label, hypotheses, large_pool_blas_threads):
         from ...spatial import prepare_hypothesis
@@ -84,9 +103,8 @@ class _Session:
             raise ValueError("Grouped calibration requires a full pool of at least 9 and positive contrasts")
         raw, values, outside = (first[k] for k in ("raw", "values", "outside"))
         xy = first["coordinates"]
-        model = LazyGeometryModel(xy, GRID_FRACTIONS, GRID_RANGES)
-        backend = CPUBackend(CountGeometry(xy, model), threads=1,
-                             large_pool_blas_threads=large_pool_blas_threads)
+        backend = CPUBackend(self._receiver_geometry(data, xy), threads=1,
+                             large_pool_blas_threads=large_pool_blas_threads, sampler=self.sampler)
         moments = Moments(self.quad)
         try:
             high = Prepared(len(raw), self.direct, moments)
@@ -107,11 +125,15 @@ class _Session:
 
 
 @contextmanager
-def optimized_session():
+def optimized_session(*, sampler="eigen"):
     """Build the native kernels in a temporary directory once per worker."""
     if platform.system() != "Linux" or platform.machine() not in {"x86_64", "AMD64"}:
         raise RuntimeError("Native RC1 requires x86-64 Linux (including WSL2)")
     if "avx2" not in Path("/proc/cpuinfo").read_text().split():
         raise RuntimeError("Native RC1 requires AVX2")
     with tempfile.TemporaryDirectory(prefix="lucent-rc1-") as directory:
-        yield _Session(Path(directory))
+        session = _Session(Path(directory), sampler)
+        try:
+            yield session
+        finally:
+            session._release_geometry()

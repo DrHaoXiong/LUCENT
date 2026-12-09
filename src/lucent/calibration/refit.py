@@ -69,6 +69,12 @@ def _rng(seed: int, *identity: Any) -> np.random.Generator:
     return np.random.default_rng(int.from_bytes(digest[:16], "little"))
 
 
+def innovations(backend, fit, rng, n, draws):
+    """Keep both independent noise vectors of a Cholesky draw together across batches."""
+    split = getattr(backend, "split_innovations", False) and fit["shape"] != 0
+    return rng.normal(size=(draws, 2 * n if split else n)).T
+
+
 def _score(c: Array, y: Array) -> Array:
     return np.asarray(np.einsum("i,ij->j", c, y, optimize=False))
 
@@ -130,9 +136,14 @@ def calibrate_count_reference(
             "reject": {str(a): False for a in cfg.alphas},
         }
     fit = fitted if fitted is not None else backend.fit(raw)
-    e = _rng(seed, "observed_inner").normal(size=(cfg.inner_draws, len(raw))).T
-    field = positive_ecdf(backend.bootstrap(fit, e), values, outside)
-    observed_exceed = int(np.count_nonzero(_score(c, field) >= t))
+    observed_rng = _rng(seed, "observed_inner")
+    batch = cfg.inner_batch if getattr(backend, "split_innovations", False) else cfg.inner_draws
+    observed_exceed = 0
+    for offset in range(0, cfg.inner_draws, batch):
+        draws = min(batch, cfg.inner_draws - offset)
+        e = innovations(backend, fit, observed_rng, len(raw), draws)
+        field = positive_ecdf(backend.bootstrap(fit, e), values, outside)
+        observed_exceed += int(np.count_nonzero(_score(c, field) >= t))
     p_sc = (observed_exceed + 1) / (cfg.inner_draws + 1)
     result["p_sc"] = p_sc
     if cfg.method == "sc":
@@ -144,7 +155,7 @@ def calibrate_count_reference(
         }
     hits = 0
     for b in range(cfg.outer_draws):
-        outer = backend.bootstrap(fit, _rng(seed, "outer", b).normal(size=(len(raw), 1)))
+        outer = backend.bootstrap(fit, innovations(backend, fit, _rng(seed, "outer", b), len(raw), 1))
         outer_y = positive_ecdf(outer, values, outside)
         tb = float(_score(c, outer_y)[0])
         if np.ptp(outer_y) <= 1e-15 or tb <= 1e-12:
@@ -157,7 +168,7 @@ def calibrate_count_reference(
             # Inner p <= p_sc iff exceedance count <= observed_exceed.
             while done < cfg.inner_draws:
                 size = min(cfg.inner_batch, cfg.inner_draws - done)
-                eps = inner_rng.normal(size=(size, len(raw))).T
+                eps = innovations(backend, fb, inner_rng, len(raw), size)
                 yy = positive_ecdf(backend.bootstrap(fb, eps), values, outside)
                 count += int(np.count_nonzero(_score(c, yy) >= tb))
                 done += size

@@ -1,6 +1,7 @@
 """Exact spatial covariance geometry with cached eigendecompositions."""
 import numpy as np
 from scipy.linalg import eigh
+from scipy.spatial import cKDTree
 from scipy.spatial.distance import cdist
 from threadpoolctl import threadpool_limits
 
@@ -24,8 +25,7 @@ class LazyBases:
 class LazyGeometryModel:
     def __init__(self,xy,fractions,ranges):
         self.xy=np.asarray(xy,float);self.n=len(xy);self.ranges=tuple(ranges)
-        distance=cdist(self.xy,self.xy)
-        self.scale=float(np.median(np.partition(distance,8,axis=1)[:,8]))
+        self.scale=float(np.median(cKDTree(self.xy).query(self.xy, k=[9])[0]))
         assert self.n>8 and self.scale>0
         self._decompositions={};self.bases=LazyBases(self)
         self.shapes=[LazyShape(self,0.,0.,0)]
