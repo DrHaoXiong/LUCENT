@@ -64,7 +64,14 @@ int row_bounds(int rows,int n,int categories,const double *z,const double *cdf,
                       -reuse(cache,z[a+1],z[b],bins[a].hi,bins[b].lo,r,sd)
                       +reuse(cache,z[a],z[b],bins[a].lo,bins[b].lo,r,sd);
                     err=5e-14;
-                    if(!(p>1.02e-10)) {lsum=-INFINITY;hsum=INFINITY;break;}
+                    if (!(p>1.02e-10)) {
+                        /* The tail integral is over the smaller marginal with a
+                           conditional probability in [0,1]. Keep its upper bound
+                           even when cancellation leaves no useful lower bound. */
+                        lsum=-INFINITY;
+                        hsum+=weights[j]*log(s->upper);
+                        continue;
+                    }
                 }
                 if(err<=p*1e-6) {
                     double val=weights[j]*log(p),pad=weights[j]*1.00001e-6;

@@ -9,10 +9,21 @@ from lucent.calibration.refit import positive_ecdf, calibrate_count_reference, _
 from lucent.calibration.copula import CountGeometry, GRID_FRACTIONS, GRID_RANGES
 from lucent.calibration.geometry import LazyGeometryModel
 from lucent.calibration.backend import CPUBackend
+from lucent.calibration.threaded import grouped_pair_indices
 from lucent.provenance import core_mapping, nominate_channels
 
 
 class CoreTests(unittest.TestCase):
+    def test_pair_groups_preserve_order_and_first_orientation(self):
+        distances = np.array([1, 0, 1, 0, 1])
+        for categories in (8, 2**32):
+            last = categories - 1
+            left = np.array([last, 0, 2, last, 0], dtype=np.int64)
+            right = np.array([2, last, last, 0, 2], dtype=np.int64)
+            first, weights = grouped_pair_indices(distances, left, right, categories)
+            np.testing.assert_array_equal(first, [1, 4, 0])
+            np.testing.assert_array_equal(weights, [2, 1, 2])
+
     def fixture(self):
         rng=np.random.default_rng(7)
         xy=rng.uniform(size=(36,2))

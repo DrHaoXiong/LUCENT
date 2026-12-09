@@ -1,5 +1,7 @@
 """Prepare ordered tissue hypotheses from full-section counts and geometry."""
+from contextlib import ExitStack
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 import numpy as np
 from scipy.spatial import cKDTree
@@ -170,14 +172,20 @@ def test_hypothesis(data, ligand, receptor, sender_label, receiver_label, *, see
             output['tier2'] = evaluate(data, prepared, settings, None, config, seed)
         return output
     xy = prepared['coordinates']
-    model = LazyGeometryModel(xy, GRID_FRACTIONS, GRID_RANGES)
-    backend = CPUBackend(CountGeometry(xy, model), threads, sampler=sampler)
-    try:
+    if sampler not in ("eigen", "cuda-cholesky"):
+        raise ValueError("Unknown Gaussian field sampler")
+    with ExitStack() as resources:
+        @cache
+        def backend():
+            model = LazyGeometryModel(xy, GRID_FRACTIONS, GRID_RANGES)
+            value = CPUBackend(CountGeometry(xy, model), threads, sampler=sampler)
+            resources.callback(value.close)
+            return value
+
         result = calibrate_count_reference(prepared['raw'], prepared['contrast'], prepared['values'],
-                                           prepared['outside'], backend, seed=seed, config=config)
+                                           prepared['outside'], None, seed=seed, config=config,
+                                           backend_factory=backend)
         output = {'hypothesis': summary, 'seed': str(seed), 'calibration': result}
         if tier2 is not None:
-            output['tier2'] = evaluate(data, prepared, settings, backend, config, seed)
-    finally:
-        backend.close()
+            output['tier2'] = evaluate(data, prepared, settings, backend(), config, seed)
     return output

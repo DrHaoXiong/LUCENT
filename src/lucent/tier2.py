@@ -3,7 +3,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from .calibration import calibrate_count_reference
-from .calibration.stratified import StratifiedBackend
+from .calibration.stratified import SharedStratifiedFits, StratifiedBackend
 from .spatial import positive_ranks
 
 
@@ -145,6 +145,7 @@ def evaluate(data, prepared, settings, backend, config, seed):
         primary = 'within'
     edge_labels = sender_labels[np.searchsorted(source, s)]
     output = dict(platform=platform, primary=primary, readouts={})
+    shared = SharedStratifiedFits(backend, receiver_labels) if backend is not None else None
     for name in (['full', 'within', 'within_own_ligand'] if same
                  else ['full', 'within']):
         labels = receiver_labels
@@ -159,11 +160,17 @@ def evaluate(data, prepared, settings, backend, config, seed):
         if backend is None:
             result = dict(evaluable=False, p=None, reason='NO_EDGES' if not len(ri) else 'RECEIVER_POOL_TOO_SMALL')
         else:
-            reference = StratifiedBackend(backend, labels)
+            if name == 'within_own_ligand':
+                reference = StratifiedBackend(backend, labels)
+            else:
+                shared.replaying = name == 'within'
+                reference = shared
             result = calibrate_count_reference(prepared['raw'], c, prepared['values'],
                                                prepared['outside'], reference, seed=seed, config=config)
             result.update(version='RC1-stratified', status='STRATIFIED_REFERENCE',
                           implementation_revision='tier2-v1')
+            if name == 'within':
+                shared.saved.clear()
         if 'score' not in result:
             result['score'] = float(c @ receptor[pool]) if len(ri) else None
         output['readouts'][name] = dict(score=result['score'], strata=strata, calibration=result)

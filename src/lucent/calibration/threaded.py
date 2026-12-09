@@ -7,6 +7,21 @@ from threadpoolctl import ThreadpoolController
 from .rectangles import fast_rectangle
 from .copula import rectangle
 
+
+def grouped_pair_indices(distance_ids, left, right, categories):
+    """Group by distance and unordered count categories, retaining the first pair's orientation."""
+    lower, upper = np.minimum(left, right), np.maximum(left, right)
+    # Distance IDs are dense and bounded by the number of selected pairs.
+    if len(distance_ids) * categories**2 <= (1 << 63):
+        keys = (distance_ids.astype(np.int64, copy=False) * categories + lower) * categories + upper
+        axis = None
+    else:
+        keys = np.column_stack((distance_ids, lower, upper))
+        axis = 0
+    _, first, weights = np.unique(keys, axis=axis, return_index=True, return_counts=True)
+    return first, weights
+
+
 class ThreadedBackend:
     def __init__(self,geom,threads=4):
         self.geom=geom;self.threads=threads;self.executor=ThreadPoolExecutor(max_workers=threads);self.controller=ThreadpoolController()
@@ -25,8 +40,8 @@ class ThreadedBackend:
         if len(values)<2:raise ValueError('RESPONSE_CONSTANT')
         cumulative=np.r_[0.,np.cumsum(counts)/len(raw)]
         left,right=labels[self.geom.pairs[:,0]],labels[self.geom.pairs[:,1]]
-        keys=np.column_stack([self.distance_ids,np.minimum(left,right),np.maximum(left,right)])
-        _,first,weight=np.unique(keys,axis=0,return_index=True,return_counts=True);l,r=left[first],right[first]
+        first,weight=grouped_pair_indices(self.distance_ids,left,right,len(values))
+        l,r=left[first],right[first]
         al,ah,bl,bh=cumulative[l],cumulative[l+1],cumulative[r],cumulative[r+1];rho=self.geom.rho[:,first]
         ll=np.log(self.probability(fast_rectangle,al[None,:],ah[None,:],bl[None,:],bh[None,:],rho))@weight
         best=np.argsort(-ll,kind='stable')[:2]

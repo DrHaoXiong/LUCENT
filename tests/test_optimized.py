@@ -1,4 +1,5 @@
 """Replay the public optimized entry point against the reference count backend."""
+import ctypes
 import platform
 import json
 import tempfile
@@ -9,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
+from scipy.special import ndtri
 
 from lucent.calibration import refit
 from lucent.calibration.backend import CPUBackend
@@ -17,6 +19,7 @@ from lucent.calibration.geometry import LazyGeometryModel
 from lucent.calibration.optimized import adjust_family, optimized_session
 from lucent.calibration.optimized.sequential import two_stage
 from lucent.calibration.optimized.batch import _deep_results
+from lucent.calibration.optimized.fit import make_fit, ptr
 from lucent.cli import main
 from lucent.spatial import SpatialData, prepare_hypothesis
 
@@ -25,6 +28,62 @@ from lucent.spatial import SpatialData, prepare_hypothesis
                      and "avx2" in Path("/proc/cpuinfo").read_text().split(),
                      "Linux x86-64 AVX2 kernels")
 class OptimizedReplay(unittest.TestCase):
+    def test_tail_pruning_preserves_refit_diagnostics(self):
+        rng = np.random.default_rng(4817)
+        xy = np.indices((15, 15)).reshape(2, -1).T.astype(float)
+        xy += rng.uniform(-.02, .02, size=xy.shape)
+        rows = np.arange(len(xy))
+        neighbours = np.roll(rows, -1)
+        raw = rng.poisson(3., size=len(rows))
+        data = SpatialData(np.column_stack((raw[neighbours], raw)), ["L", "R"], xy,
+                           ["pool"] * len(rows), rows, neighbours)
+        with optimized_session() as session:
+            def open_tail_bounds(rows, cells, categories, *arrays):
+                ok = session.row_bounds(rows, cells, categories, *arrays)
+                if ok:
+                    low, high = (np.ctypeslib.as_array(ctypes.cast(p, ctypes.POINTER(ctypes.c_double)),
+                                                       shape=(rows,)) for p in arrays[6:8])
+                    high[np.isneginf(low)] = np.inf
+                return ok
+
+            with session._prepare(data, "R", "pool", {"pair": ("L", "pool")}, 1) as group:
+                backend = group[4]
+                old = dict(fits=0, evaluated=0, rechecks=0)
+                new = old.copy()
+                reference = make_fit(open_tail_bounds, old)(backend, raw)
+                result = make_fit(session.row_bounds, new)(backend, raw)
+                np.testing.assert_equal(result, reference)
+                self.assertLess(new["evaluated"], old["evaluated"])
+
+    def test_tail_bounds_preserve_best_two_on_an_exhaustive_grid(self):
+        # The rare opposite-tail pair needs quadrature at high correlation.
+        # Change the other weights so that high correlation can either lose or win.
+        cdf = np.array([0., .002, .15, .65, .85, .998, 1.])
+        left = np.array([0, 1, 4], dtype=np.int64)
+        right = np.array([5, 3, 4], dtype=np.int64)
+        rho = np.repeat(np.array([0., .1, .3, .6, .75, .8, .88, .92])[:, None], 3, axis=1)
+        intervals = (cdf[left], cdf[left+1], cdf[right], cdf[right+1])
+        z = ndtri(cdf)
+        with optimized_session() as session:
+            exact_log_cells = np.log(session.grid_prob(None, *intervals, rho))
+            for weights in ([1, 400, 2], [1, 1, 2000]):
+                weights = np.array(weights, dtype=np.int64)
+                low, high = np.empty(len(rho)), np.empty(len(rho))
+                ok = session.row_bounds(*rho.shape, len(cdf)-1, *map(ptr, (
+                    z, cdf, left, right, weights, rho, low, high, cdf, cdf)), 0)
+                self.assertTrue(ok)
+                full = exact_log_cells @ weights
+                self.assertTrue(np.all((low <= full) & (full <= high)))
+                rare = np.isneginf(low)
+                self.assertTrue(np.any(rare))
+                self.assertTrue(np.isfinite(high[rare]).all())
+                keep = high >= np.partition(low, -2)[-2]
+                self.assertTrue(keep[np.argsort(-full)[:2]].all())
+                if weights[1] == 400:
+                    self.assertTrue(np.any(rare & ~keep))
+                else:
+                    self.assertTrue(rare[np.argmax(full)])
+
     def test_batch_restores_input_order_across_receiver_labels(self):
         from lucent.calibration.optimized.batch import calibrate_batch
         x = np.tile(np.arange(6), 12)

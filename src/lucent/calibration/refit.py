@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import Any, Callable, Literal, Protocol
 
 import numpy as np
 from numpy.typing import NDArray
@@ -84,11 +84,12 @@ def calibrate_count_reference(
     contrast: Array,
     values: Array,
     outside: Array,
-    backend: CountBackend,
+    backend: CountBackend | None,
     *,
     seed: int,
     config: CountCalibrationConfig | None = None,
     fitted: dict[str, Any] | None = None,
+    backend_factory: Callable[[], CountBackend] | None = None,
 ) -> dict[str, Any]:
     """Compute RC1 p or finite-MC bounds; SC is an explicit baseline option."""
     cfg = config or CountCalibrationConfig()
@@ -135,6 +136,10 @@ def calibrate_count_reference(
             "p_sc": 1.0,
             "reject": {str(a): False for a in cfg.alphas},
         }
+    if backend is None:
+        if backend_factory is None:
+            raise ValueError("Positive scores require a calibration backend")
+        backend = backend_factory()
     fit = fitted if fitted is not None else backend.fit(raw)
     observed_rng = _rng(seed, "observed_inner")
     batch = cfg.inner_batch if getattr(backend, "split_innovations", False) else cfg.inner_draws

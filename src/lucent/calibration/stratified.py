@@ -53,3 +53,27 @@ class StratifiedBackend:
             levels = np.searchsorted(fit['cuts'][s], field[rows], side='left')
             counts[rows] = fit['values'][levels]
         return counts
+
+
+class SharedStratifiedFits(StratifiedBackend):
+    """Reuse exact count-field fits between two contrasts with identical strata."""
+
+    def __init__(self, base, strata):
+        super().__init__(base, strata)
+        self.saved = {}
+        self.remaining_bytes = 16 * 1024**2
+        self.replaying = False
+
+    def fit(self, raw):
+        if not self.replaying and self.remaining_bytes < raw.nbytes:
+            return super().fit(raw)
+        key = (raw.dtype.str, raw.tobytes())
+        if key in self.saved:
+            return self.saved[key]
+        fitted = super().fit(raw)
+        if not self.replaying:
+            size = raw.nbytes + fitted['values'].nbytes + fitted['cuts'].nbytes + 1024
+            if size <= self.remaining_bytes:
+                self.saved[key] = fitted
+                self.remaining_bytes -= size
+        return fitted

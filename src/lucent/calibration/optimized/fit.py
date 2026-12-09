@@ -8,6 +8,7 @@ import numpy as np
 from scipy.special import ndtr, ndtri, cython_special
 from ..copula import quadrature, rectangle
 from ..rectangles import fast_rectangle
+from ..threaded import grouped_pair_indices
 
 
 def ptr(arr):
@@ -105,8 +106,7 @@ def make_fit(bounds,counters,tighten=False):
         if n<2: raise ValueError("RESPONSE_CONSTANT")
         cumulative=np.r_[0.,np.cumsum(counts)/len(raw)]
         l,r=labels[self.geom.pairs[:,0]],labels[self.geom.pairs[:,1]]
-        keys=(self.distance_ids*n+np.minimum(l,r))*n+np.maximum(l,r)
-        _,first,w=np.unique(keys,return_index=True,return_counts=True)
+        first,w=grouped_pair_indices(self.distance_ids,l,r,n)
         left,right=l[first],r[first]
         args=[cumulative[left][None,:],cumulative[left+1][None,:],
               cumulative[right][None,:],cumulative[right+1][None,:]]
@@ -118,15 +118,31 @@ def make_fit(bounds,counters,tighten=False):
             inner_u=ndtri(cumulative[1:]-half)
         else:
             inner_l=inner_u=cumulative
-        ok=bounds(*rho.shape,n,*map(ptr,(ndtri(cumulative),cumulative,left,right,w,rho,lo,hi,
+        z=ndtri(cumulative)
+        ok=bounds(*rho.shape,n,*map(ptr,(z,cumulative,left,right,w,rho,lo,hi,
                                              inner_l,inner_u)),int(tighten))
         all_ids=np.arange(len(rho))
-        keep=all_ids if not ok else np.flatnonzero(hi>=np.partition(lo,-2)[-2])
-        if len(keep)<2: keep=all_ids
-        def evaluate(ids):
-            return np.log(self.probability(fast_rectangle,*args,rho[ids]))@w
+        keep=layout=all_ids
+        if ok:
+            possible=hi>=np.partition(lo,-2)[-2]
+            candidates=np.flatnonzero(possible)
+            if len(candidates)>=2:
+                open_lower=np.isneginf(lo)
+                layout=np.flatnonzero(possible | open_lower)
+                # If a tail row is competitive, preserve the quadrature batch as well.
+                keep=layout if np.any(possible & open_lower) else candidates
+        def evaluate(ids, layout=None):
+            logs = np.log(self.probability(fast_rectangle,*args,rho[ids]))
+            if layout is None or len(layout) == len(ids):
+                return logs@w
+            # A BLAS reduction can round differently when the row count changes.
+            # Preserve rows that had an open tail bound, without integrating them.
+            positions = np.searchsorted(layout, ids)
+            padded = np.zeros((len(layout), logs.shape[1]))
+            padded[positions] = logs
+            return (padded@w)[positions]
         ll=np.full(len(rho),-np.inf)
-        ll[keep]=evaluate(keep)
+        ll[keep]=evaluate(keep, layout)
         best=np.argsort(-ll,kind="stable")[:2]
         if len(keep)<len(rho) and (np.any(ll[keep]<lo[keep]) or np.any(ll[keep]>hi[keep])
                 or ll[best[0]]-ll[best[1]]<1.e-7):

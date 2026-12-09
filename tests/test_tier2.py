@@ -9,6 +9,23 @@ from lucent.tier2 import own_ligand_levels, within_contrast
 
 
 class StratifiedReferenceTests(unittest.TestCase):
+    def test_negative_single_query_skips_geometry(self):
+        self.data.counts[:, 0] = np.arange(36) + 1
+        self.data.counts[:, 1] = 36 - np.arange(36)
+        with patch('lucent.spatial.CountGeometry', side_effect=AssertionError('unused geometry')):
+            out = run_test(self.data, 'L', 'R', 'M', 'M', seed=1, config=self.cfg)
+        self.assertLess(out['calibration']['score'], 0)
+        self.assertEqual(out['calibration']['p'], 1)
+
+    def test_shared_fits_reproduce_independent_readouts(self):
+        from lucent.calibration.stratified import SharedStratifiedFits, StratifiedBackend
+        self.data.counts[:, 0] = self.data.counts[:, 1] = np.arange(36) + 1
+        options = dict(seed=5, config=self.cfg, threads=1, tier2={'platform': 'xenium'})
+        args = (self.data, 'L', 'R', 'M', 'M')
+        with patch.object(SharedStratifiedFits, 'fit', StratifiedBackend.fit):
+            separate = run_test(*args, **options)
+        self.assertEqual(run_test(*args, **options), separate)
+
     def setUp(self):
         xy = np.column_stack(np.unravel_index(np.arange(36), (6, 6))).astype(float)
         s, r = directed_knn(xy)
