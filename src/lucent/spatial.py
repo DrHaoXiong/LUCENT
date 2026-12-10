@@ -42,17 +42,21 @@ class SpatialData:
             raise ValueError('genes must be a unique one-dimensional array')
         if any(not x.strip() for x in self.genes) or any(not x.strip() for x in self.labels):
             raise ValueError('genes and labels must be nonempty')
-        if (not np.issubdtype(self.counts.dtype, np.number) or
-                not np.isfinite(self.counts).all() or np.any(self.counts < 0) or
-                np.any(self.counts != np.rint(self.counts))):
+        if self.counts.dtype.kind in 'iu':
+            invalid_counts = (self.counts.dtype.kind == 'i' and self.counts.size > 0
+                              and self.counts.min() < 0)
+        else:
+            invalid_counts = (not np.issubdtype(self.counts.dtype, np.number) or
+                              not np.isfinite(self.counts).all() or np.any(self.counts < 0) or
+                              np.any(self.counts != np.rint(self.counts)))
+        if invalid_counts:
             raise ValueError('counts must be finite nonnegative integer-valued measurements')
         if self.sender.ndim != 1 or self.receiver.shape != self.sender.shape:
             raise ValueError('sender and receiver must be aligned edge-index vectors')
         for index in (self.sender, self.receiver):
             if not np.issubdtype(index.dtype, np.integer) or np.any(index < 0) or np.any(index >= n):
                 raise ValueError('edges must contain valid integer row indices')
-        pairs = np.column_stack((self.sender, self.receiver))
-        if np.any(self.sender == self.receiver) or len(np.unique(pairs, axis=0)) != len(pairs):
+        if np.any(self.sender == self.receiver) or _has_duplicate_edges(self.sender, self.receiver, n):
             raise ValueError('edges must be distinct directed non-self edges')
         if self.anatomy is not None:
             self.anatomy = np.asarray(self.anatomy)
@@ -90,6 +94,18 @@ class SpatialData:
             return cls(**fields)
 
 
+def _has_duplicate_edges(sender, receiver, n):
+    if n <= 2**32:
+        # Each directed pair has a unique uint64 key up through n = 2**32.
+        keys = sender.astype(np.uint64) * np.uint64(n)
+        keys += receiver.astype(np.uint64, copy=False)
+        keys.sort()
+        return np.any(keys[1:] == keys[:-1])
+    order = np.lexsort((receiver, sender))
+    left, right = order[:-1], order[1:]
+    return np.any((sender[left] == sender[right]) & (receiver[left] == receiver[right]))
+
+
 def directed_knn(coordinates, k=8):
     """Build directed k-nearest-neighbour edges over a complete section."""
     xy = np.asarray(coordinates, dtype=float)
@@ -98,8 +114,12 @@ def directed_knn(coordinates, k=8):
     if not isinstance(k, int) or not 1 <= k < len(xy):
         raise ValueError('k must be an integer in [1, n-1]')
     _, neighbours = cKDTree(xy).query(xy, k=k+1)
-    receiver = np.concatenate([row[row != i][:k] for i, row in enumerate(neighbours)])
-    return np.repeat(np.arange(len(xy)), k), receiver
+    rows = np.arange(len(xy))
+    keep = neighbours != rows[:, None]
+    # With tied coordinates the query can omit self. Take the last neighbour
+    # only when removing self from the first k leaves a vacancy.
+    keep[:, -1] = ~keep[:, :-1].all(axis=1)
+    return np.repeat(rows, k), neighbours[keep]
 
 
 def positive_ranks(counts):
@@ -113,41 +133,69 @@ def positive_ranks(counts):
 
 def prepare_hypothesis(data, ligand, receptor, sender_label, receiver_label):
     """Construct edge contrasts while retaining the entire receiver label pool."""
+    return next(prepare_group_inputs(data, receptor, receiver_label, [(ligand, sender_label)]))
+
+
+def prepare_group_inputs(data, receptor, receiver_label, hypotheses):
+    """Prepare an ordered group using a common receiver rank field and edge index."""
+    from collections import Counter
+    hypotheses = list(hypotheses)
+    remaining = Counter(ligand for ligand, _ in hypotheses)
     indices = {gene: i for i, gene in enumerate(data.genes)}
-    if ligand not in indices or receptor not in indices:
+    if receptor not in indices:
         raise ValueError('both endpoint genes must occur in the expression matrix')
-    if sender_label not in data.labels or receiver_label not in data.labels:
-        raise ValueError('both labels must occur in the section')
-    raw_l = data.counts[:, indices[ligand]]
-    raw_r = data.counts[:, indices[receptor]]
-    ligand_field, receptor_field = positive_ranks(raw_l), positive_ranks(raw_r)
     pool = np.flatnonzero(data.labels == receiver_label)
-    mask = ((data.labels[data.sender] == sender_label) &
-            (data.labels[data.receiver] == receiver_label))
-    s, r = data.sender[mask], data.receiver[mask]
-    contrast = np.zeros(len(pool))
-    if len(s):
-        u, v = ligand_field[s], receptor_field[r]
-        contrast = np.bincount(np.searchsorted(pool, r), weights=(u-u.mean())/len(s), minlength=len(pool))
-        product = float(np.mean(u*v))
-        marginal_product = float(u.mean()*v.mean())
-        score = float(np.einsum('i,i->', contrast, receptor_field[pool], optimize=False))
-    else:
-        product = marginal_product = score = None
-    # Include a zero category even when every observed receptor count is positive.
+    if not len(pool):
+        raise ValueError('both labels must occur in the section')
+    raw_r = data.counts[:, indices[receptor]]
+    receptor_field = positive_ranks(raw_r)
     values = np.union1d([0], np.unique(raw_r))
-    full_counts = np.bincount(np.searchsorted(values, raw_r), minlength=len(values))
     raw = raw_r[pool]
-    outside = full_counts - np.bincount(np.searchsorted(values, raw), minlength=len(values))
-    return dict(raw=raw, contrast=contrast, values=values, outside=outside,
-                coordinates=data.coordinates[pool], pool_indices=pool,
-                sender_indices=s, receiver_indices=r,
-                summary=dict(ligand=ligand, receptor=receptor, sender=sender_label,
-                             receiver=receiver_label, n_section=len(data.labels),
-                             n_receiver=len(pool), n_edges=len(s),
-                             n_joint_positive_edges=int(np.count_nonzero((raw_l[s]>0)&(raw_r[r]>0))),
-                             product_score=product, marginal_product=marginal_product,
-                             centered_score=score))
+    outside = (np.bincount(np.searchsorted(values, raw_r), minlength=len(values))
+               - np.bincount(np.searchsorted(values, raw), minlength=len(values)))
+    coordinates = data.coordinates[pool]
+    incoming = data.labels[data.receiver] == receiver_label
+    senders, receivers = data.sender[incoming], data.receiver[incoming]
+    sender_labels = data.labels[senders]
+    edges = {}
+    ranks = {}
+    for ligand, sender_label in hypotheses:
+        if ligand not in indices:
+            raise ValueError('both endpoint genes must occur in the expression matrix')
+        if sender_label not in edges:
+            if sender_label not in data.labels:
+                raise ValueError('both labels must occur in the section')
+            mask = sender_labels == sender_label
+            s, r = senders[mask], receivers[mask]
+            edges[sender_label] = (s, r, np.searchsorted(pool, r))
+        s, r, local = edges[sender_label]
+        raw_l = data.counts[:, indices[ligand]]
+        ligand_field = ranks.get(ligand)
+        if ligand_field is None:
+            ligand_field = positive_ranks(raw_l)
+        remaining[ligand] -= 1
+        if remaining[ligand]:
+            ranks[ligand] = ligand_field
+        else:
+            ranks.pop(ligand, None)
+        contrast = np.zeros(len(pool))
+        if len(s):
+            u, v = ligand_field[s], receptor_field[r]
+            contrast = np.bincount(local, weights=(u-u.mean())/len(s), minlength=len(pool))
+            product = float(np.mean(u*v))
+            marginal_product = float(u.mean()*v.mean())
+            score = float(np.einsum('i,i->', contrast, receptor_field[pool], optimize=False))
+        else:
+            product = marginal_product = score = None
+        yield dict(raw=raw, contrast=contrast, values=values, outside=outside,
+                    coordinates=coordinates, pool_indices=pool,
+                    sender_indices=s, receiver_indices=r,
+                    summary=dict(ligand=ligand, receptor=receptor, sender=sender_label,
+                                 receiver=receiver_label, n_section=len(data.labels),
+                                 n_receiver=len(pool), n_edges=len(s),
+                                 n_joint_positive_edges=int(np.count_nonzero((raw_l[s]>0)&(raw_r[r]>0))),
+                                 product_score=product, marginal_product=marginal_product,
+                                 centered_score=score))
 
 
 def test_hypothesis(data, ligand, receptor, sender_label, receiver_label, *, seed,
@@ -172,7 +220,7 @@ def test_hypothesis(data, ligand, receptor, sender_label, receiver_label, *, see
             output['tier2'] = evaluate(data, prepared, settings, None, config, seed)
         return output
     xy = prepared['coordinates']
-    if sampler not in ("eigen", "cuda-cholesky"):
+    if sampler not in ("eigen", "cpu-cholesky", "cuda-cholesky"):
         raise ValueError("Unknown Gaussian field sampler")
     with ExitStack() as resources:
         @cache

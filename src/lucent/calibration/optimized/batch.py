@@ -1,6 +1,7 @@
 """Process-parallel calibration of positive hypotheses on one complete section."""
 import multiprocessing as mp
-from concurrent.futures import ProcessPoolExecutor
+from collections import deque
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from multiprocessing.util import Finalize
 
@@ -9,17 +10,19 @@ import numpy as np
 from ...spatial import SpatialData
 from .. import refit
 from .core import observed, seed
-from .sequential import sample
+from .sequential import certain_hits, sample, two_stage
 
 
-def _initialize(path, section, groups, threads, sampler):
-    from . import optimized_session
+def _initialize(path, section, groups, threads, sampler, directory, ready):
+    from . import _Session
     global _data, _section, _groups, _threads, _session, _contexts, _key, _prepared
     _data = SpatialData.load(path)
     _section, _groups, _threads = section, groups, threads
     resources = ExitStack()
     Finalize(None, resources.close, exitpriority=10)
-    _session = resources.enter_context(optimized_session(sampler=sampler))
+    ready.wait()
+    _session = _Session(directory, sampler)
+    resources.callback(_session._release_geometry)
     _contexts = resources.enter_context(ExitStack())
     _key = None
 
@@ -51,7 +54,14 @@ def _events(key, indices, k, r, name):
     def event(u, active):
         return fields.rounds(raw, v, o, contrasts[active], be, fit, gs, k[active],
                              r, u, u+1, refit, fields.score)[0]
-    return event
+    return certain_hits(event, k, r)
+
+
+def _complete(key, shallow, deep, target, cutoff):
+    raw, values, outside, coeff, backend, fitted, fields = _group(key)
+    return two_stage(raw, values, outside, coeff, list(_groups[key]), (_section, *key),
+                     backend, fitted, refit, fields.score, shallow, deep, target, cutoff,
+                     round_sampler=fields.rounds)
 
 
 def _screen(key, shallow, deep, target, cutoff, block_size):
@@ -83,23 +93,36 @@ def _block(key, indices, k, r, begin, end):
 def _deep_results(pool, key, promoted, k, prefix, deep, target, workers, block_size):
     # Consume in outer-index order. A retirement can change scalar vs. grouped
     # floating-point scoring, so invalidate all lookahead made for the old set.
-    batch = np.empty((0, 0), dtype=np.uint8)
-    start = 0
+    pending = deque()
+    batch = ()
+    start = next_start = 0
     members = None
 
     def event(u, active):
-        nonlocal batch, start, members
+        nonlocal batch, start, next_start, members
         if u < len(prefix):
             return prefix[u]
-        if u >= start + len(batch) or not np.array_equal(active, members):
-            start, members = u, active.copy()
-            stop = min(deep[1], u + workers * block_size)
-            futures = [pool.submit(_block, key, promoted[active], k[active], deep[0], a,
-                                   min(a + block_size, stop)) for a in range(u, stop, block_size)]
-            batch = np.concatenate([f.result() for f in futures])
+        if not np.array_equal(active, members):
+            for _, future in pending:
+                future.cancel()
+            pending.clear()
+            members, next_start, batch = active.copy(), u, ()
+        if not len(batch) or u >= start + len(batch):
+            while len(pending) < workers and next_start < deep[1]:
+                end = min(deep[1], next_start + block_size)
+                future = pool.submit(_block, key, promoted[active], k[active],
+                                     deep[0], next_start, end)
+                pending.append((next_start, future))
+                next_start = end
+            start, future = pending.popleft()
+            batch = future.result()
         return batch[u-start]
 
-    return sample(len(promoted), event, deep[1], target)
+    try:
+        return sample(len(promoted), event, deep[1], target)
+    finally:
+        for _, future in pending:
+            future.cancel()
 
 
 def calibrate_batch(section_path, section, groups, *, workers=1, large_pool_blas_threads=1,
@@ -110,7 +133,7 @@ def calibrate_batch(section_path, section, groups, *, workers=1, large_pool_blas
     Workers load the same full-section NPZ. Positive hypothesis IDs must be
     unique across this section. block_size counts outer draws per work unit.
     """
-    from . import optimized_session
+    from . import _compile_kernels, _kernel_directory, optimized_session
     if not isinstance(section, str) or not section.strip():
         raise ValueError("Supply a nonempty section name")
     if any(not isinstance(budget, (tuple, list)) or len(budget) != 2 for budget in (shallow, deep)):
@@ -134,12 +157,26 @@ def calibrate_batch(section_path, section, groups, *, workers=1, large_pool_blas
                 data, section, *key, groups[key], large_pool_blas_threads=large_pool_blas_threads,
                 shallow=shallow, deep=deep, target=target, cutoff=cutoff)}
             return [by_id[i] for i in ids]
-    with ProcessPoolExecutor(workers, mp_context=mp.get_context("spawn"), initializer=_initialize,
-                             initargs=(section_path, section, groups, large_pool_blas_threads, sampler)) as pool:
-        tasks = {key: pool.submit(_screen, key, shallow, deep, target, cutoff, block_size)
-                 for key in ordered_keys}
+    # With enough independent groups, keep both stages on the worker holding
+    # the fitted geometry. Split the final groups into blocks for the tail.
+    bulk, tail = ordered_keys[:-workers], ordered_keys[-workers:]
+    ctx = mp.get_context("spawn")
+    ready = ctx.Event()
+    with _kernel_directory() as directory, ThreadPoolExecutor(1) as compiler, ProcessPoolExecutor(
+            workers, mp_context=ctx, initializer=_initialize,
+            initargs=(section_path, section, groups, large_pool_blas_threads, sampler, directory, ready)) as pool:
+        # Overlap compilation in the parent with interpreter startup and section I/O.
+        build = compiler.submit(_compile_kernels, directory)
+        try:
+            completed = [pool.submit(_complete, key, shallow, deep, target, cutoff) for key in bulk]
+            tasks = {pool.submit(_screen, key, shallow, deep, target, cutoff, block_size): key
+                     for key in tail}
+            build.result()
+        finally:
+            ready.set()
         by_id = {}
-        for key, task in tasks.items():
+        for task in as_completed(tasks):
+            key = tasks[task]
             first, promoted, k, prefix = task.result()
             second = {}
             if len(promoted):
@@ -149,4 +186,7 @@ def calibrate_batch(section_path, section, groups, *, workers=1, large_pool_blas
                 result = second.get(i)
                 by_id[identity] = dict(id=identity, shallow=first[i], deep=result,
                                        family_input=result.p if result else 1.)
+        for future in completed:
+            for row in future.result():
+                by_id[row["id"]] = row
     return [by_id[i] for i in ids]

@@ -22,7 +22,9 @@ def quadrature(order):
 def normal_interval(a, b):
     """Stable Phi(b)-Phi(a) without an arbitrary probability floor."""
     a, b = np.broadcast_arrays(a, b)
-    return np.where(a > 0, ndtr(-a)-ndtr(-b), ndtr(b)-ndtr(a))
+    right_tail = a > 0
+    # Select the same tail before evaluating the CDF at its two bounds.
+    return ndtr(np.where(right_tail, -a, b)) - ndtr(np.where(right_tail, -b, a))
 
 def rectangle(pa_lo, pa_hi, pb_lo, pb_hi, rho, order=128):
     """Bivariate normal rectangle via deterministic 1-D probability quadrature.
@@ -37,7 +39,15 @@ def rectangle(pa_lo, pa_hi, pb_lo, pb_hi, rho, order=128):
     al, ah, bl, bh = (np.where(switch, bl, al), np.where(switch, bh, ah),
                       np.where(switch, al, bl), np.where(switch, ah, bh))
     node, weight = quadrature(order)
-    latent = ndtri(al[:, None]+(ah-al)[:, None]*node[None, :])
+    # Discrete count margins repeat the same integration interval across
+    # pairs and correlations. Reuse its nodes, retaining per-pair quadrature.
+    if len(al) >= 256 and order >= 128:
+        spans, index = np.unique(np.column_stack((al, ah)), axis=0, return_inverse=True)
+        lower, upper = spans.T
+        nodes = ndtri(lower[:, None] + (upper-lower)[:, None]*node)
+        latent = nodes[index.ravel()]
+    else:
+        latent = ndtri(al[:, None]+(ah-al)[:, None]*node[None, :])
     sigma = np.sqrt(1-r*r)
     lo = (ndtri(bl)[:, None]-r[:, None]*latent)/sigma[:, None]
     hi = (ndtri(bh)[:, None]-r[:, None]*latent)/sigma[:, None]
@@ -66,22 +76,26 @@ class CountGeometry:
         self.coordinates = np.asarray(coordinates, float)
         self.model = gaussian_model
         self.n = len(coordinates)
-        distance = pdist(self.coordinates)
-        if distance.size <= 2048:
-            chosen = np.arange(distance.size)
+        size = self.n * (self.n - 1) // 2
+        if size <= 2048:
+            chosen = np.arange(size)
+            selected_distances = pdist(self.coordinates)
         else:
-            # pdist follows the original upper-triangle row order, including distance ties.
-            order = np.argsort(distance, kind='stable')
-            near = order[:1024]
-            remaining = order[1024:]
             fingerprint = hashlib.sha256(self.coordinates.astype('<f8').tobytes()).digest()
             gen = np.random.Generator(np.random.PCG64DXSM(int.from_bytes(fingerprint[:16], 'little')))
-            chosen = np.r_[near, gen.choice(remaining, size=1024, replace=False)]
+            ranks = np.r_[np.arange(1024), 1024 + gen.choice(size-1024, size=1024, replace=False)]
+            if size <= 1048576:
+                distance = pdist(self.coordinates)
+                chosen = np.argsort(distance, kind='stable')[ranks]
+                selected_distances = distance[chosen]
+            else:
+                from .pair_selection import ranked_pairs
+                chosen, selected_distances = ranked_pairs(self.coordinates, ranks)
         rows = np.arange(self.n, dtype=np.int64)
         offsets = rows * (2*self.n - rows - 1) // 2
         i = np.searchsorted(offsets, chosen, side="right") - 1
         self.pairs = np.column_stack((i, i + 1 + (chosen - offsets[i])))
-        self.distance = distance[chosen]
+        self.distance = selected_distances
         self.rho = np.array([np.zeros(len(chosen)) if s.fraction == 0 else
                              s.fraction*np.exp(-self.distance/(gaussian_model.scale*s.range_multiplier))
                              for s in gaussian_model.shapes])

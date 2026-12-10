@@ -52,6 +52,19 @@ def sample(n, event, maximum, target):
     return results
 
 
+def certain_hits(event, cutoffs, inner_budget):
+    """Every outer inner-count is <= R, including the inactive-field case."""
+    certain = cutoffs == inner_budget
+    if not np.any(certain):
+        return event
+
+    def bounded_event(u, active):
+        if np.all(certain[active]):
+            return np.ones(len(active), dtype=np.uint8)
+        return event(u, active)
+    return bounded_event
+
+
 def two_stage(raw, values, outside, coeff, ids, group_key, backend, fit, rc, score,
               shallow=(999, 1999), deep=(39999, 19999), target=20, cutoff=.02,
               *, round_sampler=rounds):
@@ -78,7 +91,7 @@ def two_stage(raw, values, outside, coeff, ids, group_key, backend, fit, rc, sco
             return round_sampler(raw, values, outside, contrasts[active], backend, fit, gs,
                                  ks[active], r, u, u + 1, rc, score)[0]
 
-        return sample(len(indices), event, b, target)
+        return sample(len(indices), certain_hits(event, ks, r), b, target)
 
     first = stage(np.arange(len(ids)), shallow, "screen")
     promoted = [i for i, result in enumerate(first) if result.p <= cutoff]

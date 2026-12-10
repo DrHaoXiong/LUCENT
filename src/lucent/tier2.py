@@ -3,7 +3,8 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from .calibration import calibrate_count_reference
-from .calibration.stratified import SharedStratifiedFits, StratifiedBackend
+from .calibration.stratified import StratifiedBackend
+from .calibration.refit import calibrate_count_reference_multi
 from .spatial import positive_ranks
 
 
@@ -145,15 +146,19 @@ def evaluate(data, prepared, settings, backend, config, seed):
         primary = 'within'
     edge_labels = sender_labels[np.searchsorted(source, s)]
     output = dict(platform=platform, primary=primary, readouts={})
-    shared = SharedStratifiedFits(backend, receiver_labels) if backend is not None else None
+    within = within_contrast(ligand[s], ri, edge_labels, receiver_labels)
+    if backend is not None:
+        shared = dict(zip(('full', 'within'), calibrate_count_reference_multi(
+            prepared['raw'], [prepared['contrast'], within], prepared['values'], prepared['outside'],
+            StratifiedBackend(backend, receiver_labels), seed=seed, config=config), strict=True))
     for name in (['full', 'within', 'within_own_ligand'] if same
                  else ['full', 'within']):
         labels = receiver_labels
+        c = prepared['contrast'] if name == 'full' else within
         if name == 'within_own_ligand':
             levels, cutoff = own_ligand_levels(raw_l[pool])
             labels = np.char.add(np.char.add(labels.astype(str), '|own='), levels)
-        c = (prepared['contrast'] if name == 'full' else
-             within_contrast(ligand[s], ri, edge_labels, labels))
+            c = within_contrast(ligand[s], ri, edge_labels, labels)
         strata = {str(label): dict(receivers=int(np.sum(labels == label)),
                                    incoming_edges=int(np.sum(labels[ri] == label)))
                   for label in np.unique(labels)}
@@ -162,15 +167,12 @@ def evaluate(data, prepared, settings, backend, config, seed):
         else:
             if name == 'within_own_ligand':
                 reference = StratifiedBackend(backend, labels)
+                result = calibrate_count_reference(prepared['raw'], c, prepared['values'],
+                                                   prepared['outside'], reference, seed=seed, config=config)
             else:
-                shared.replaying = name == 'within'
-                reference = shared
-            result = calibrate_count_reference(prepared['raw'], c, prepared['values'],
-                                               prepared['outside'], reference, seed=seed, config=config)
+                result = shared[name]
             result.update(version='RC1-stratified', status='STRATIFIED_REFERENCE',
                           implementation_revision='tier2-v1')
-            if name == 'within':
-                shared.saved.clear()
         if 'score' not in result:
             result['score'] = float(c @ receptor[pool]) if len(ri) else None
         output['readouts'][name] = dict(score=result['score'], strata=strata, calibration=result)

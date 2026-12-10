@@ -17,14 +17,19 @@ class StratifiedReferenceTests(unittest.TestCase):
         self.assertLess(out['calibration']['score'], 0)
         self.assertEqual(out['calibration']['p'], 1)
 
-    def test_shared_fits_reproduce_independent_readouts(self):
-        from lucent.calibration.stratified import SharedStratifiedFits, StratifiedBackend
+    def test_shared_fields_reproduce_independent_readouts(self):
+        from lucent.calibration import calibrate_count_reference
         self.data.counts[:, 0] = self.data.counts[:, 1] = np.arange(36) + 1
         options = dict(seed=5, config=self.cfg, threads=1, tier2={'platform': 'xenium'})
         args = (self.data, 'L', 'R', 'M', 'M')
-        with patch.object(SharedStratifiedFits, 'fit', StratifiedBackend.fit):
-            separate = run_test(*args, **options)
-        self.assertEqual(run_test(*args, **options), separate)
+        def independent(raw, contrasts, values, outside, reference, **kwargs):
+            return [calibrate_count_reference(raw, c, values, outside, reference, **kwargs) for c in contrasts]
+        for config in (self.cfg, CountCalibrationConfig(inner_draws=13, outer_draws=11,
+                       inner_batch=3, decision_only=True, alphas=(0.25,))):
+            options['config'] = config
+            with patch('lucent.tier2.calibrate_count_reference_multi', independent):
+                separate = run_test(*args, **options)
+            self.assertEqual(run_test(*args, **options), separate)
 
     def setUp(self):
         xy = np.column_stack(np.unravel_index(np.arange(36), (6, 6))).astype(float)

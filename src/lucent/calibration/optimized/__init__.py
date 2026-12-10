@@ -21,7 +21,7 @@ from .batch import calibrate_batch
 __all__ = ["optimized_session", "adjust_family", "calibrate_batch"]
 
 
-def _library(directory, name, *, vector=False):
+def _compile_library(directory, name, *, vector=False):
     src = Path(__file__).with_name(name + ".c")
     output = directory / (name + ".so")
     options = ["-mavx2"] if vector else []
@@ -29,7 +29,6 @@ def _library(directory, name, *, vector=False):
     subprocess.run(["cc", "-O3", "-fPIC", "-shared", "-fopenmp", "-fno-fast-math",
                     "-ffp-contract=off", *options, str(src), *libraries, "-o", str(output)],
                    check=True)
-    return ct.CDLL(str(output))
 
 
 def _function(lib, name, args, result=None):
@@ -44,10 +43,10 @@ class _Session:
         self.sampler = sampler
         self.geometry = None
         self.geometry_section = None
-        self.grid = _library(directory, "grid")
-        self.bounds = _library(directory, "bounds")
-        self.quad = _library(directory, "quadrature", vector=True)
-        self.fields = field_kernel.build(directory)
+        self.grid = ct.CDLL(str(directory / "grid.so"))
+        self.bounds = ct.CDLL(str(directory / "bounds.so"))
+        self.quad = ct.CDLL(str(directory / "quadrature.so"))
+        self.fields = field_kernel.load(directory)
         ptr, integer = ct.c_void_p, ct.c_int
         for lib in (self.grid, self.bounds):
             bind = _function(lib, "bind_special", [ptr, ptr])
@@ -91,12 +90,11 @@ class _Session:
 
     @contextmanager
     def _prepare(self, data, receptor, receiver_label, hypotheses, large_pool_blas_threads):
-        from ...spatial import prepare_hypothesis
+        from ...spatial import prepare_group_inputs
 
         if not hypotheses:
             raise ValueError("Expected at least one positive hypothesis")
-        rows = [prepare_hypothesis(data, ligand, receptor, sender, receiver_label)
-                for ligand, sender in hypotheses.values()]
+        rows = list(prepare_group_inputs(data, receptor, receiver_label, hypotheses.values()))
         first = rows[0]
         if len(first["raw"]) <= 8 or any((r["summary"]["centered_score"] or 0) <= 1e-12
                                          for r in rows):
@@ -125,14 +123,29 @@ class _Session:
 
 
 @contextmanager
-def optimized_session(*, sampler="eigen"):
-    """Build the native kernels in a temporary directory once per worker."""
+def _kernel_directory():
+    """Keep a private native-library directory alive until its workers exit."""
     if platform.system() != "Linux" or platform.machine() not in {"x86_64", "AMD64"}:
         raise RuntimeError("Native RC1 requires x86-64 Linux (including WSL2)")
     if "avx2" not in Path("/proc/cpuinfo").read_text().split():
         raise RuntimeError("Native RC1 requires AVX2")
     with tempfile.TemporaryDirectory(prefix="lucent-rc1-") as directory:
-        session = _Session(Path(directory), sampler)
+        yield Path(directory)
+
+
+def _compile_kernels(directory):
+    _compile_library(directory, "grid")
+    _compile_library(directory, "bounds")
+    _compile_library(directory, "quadrature", vector=True)
+    field_kernel.build(directory)
+
+
+@contextmanager
+def optimized_session(*, sampler="eigen"):
+    """Create a serial session with its own private native kernels."""
+    with _kernel_directory() as directory:
+        _compile_kernels(directory)
+        session = _Session(directory, sampler)
         try:
             yield session
         finally:

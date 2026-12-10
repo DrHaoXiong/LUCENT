@@ -31,11 +31,11 @@ def cdf(h, k, r):
     return out
 
 def fast_rectangle(al, ah, bl, bh, r):
-    al, ah, bl, bh, r = np.broadcast_arrays(al, ah, bl, bh, r)
     lower_a, upper_a, lower_b, upper_b = ndtri(al), ndtri(ah), ndtri(bl), ndtri(bh)
     p = cdf(upper_a, upper_b, r)-cdf(lower_a, upper_b, r)-cdf(upper_a, lower_b, r)+cdf(lower_a, lower_b, r)
     fallback = (p < 1e-10) | ~np.isfinite(p)
     if fallback.any():
+        al, ah, bl, bh, r = np.broadcast_arrays(al, ah, bl, bh, r)
         p[fallback] = rectangle(al[fallback], ah[fallback], bl[fallback], bh[fallback], r[fallback], 256)
     return p
 

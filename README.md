@@ -88,7 +88,15 @@ LUCENT software is released under the [MIT License](LICENSE). Third-party inputs
 python -m unittest discover -s tests -v
 ```
 
-## Optional CUDA Cholesky sampling
+## Optional CPU and CUDA Cholesky sampling
+
+Use `--sampler cpu-cholesky` with `lucent test` or `lucent batch` to sample
+with SciPy on a CPU. The Python APIs below accept `sampler="cpu-cholesky"`.
+Each worker caches one dense triangular factor per visited spatial range.
+On large pools, the batch option `--large-pool-blas-threads` controls both
+factorization and projection for this sampler. The Cholesky and eigen
+samplers target the same covariance but produce different draws for a given
+seed. Use the default `eigen` to replay results obtained with that sampler.
 
 With a CUDA 12 runtime, cuBLAS, cuSOLVER and an NVIDIA GPU, install
 `pip install '.[cuda12]'` and append `--sampler cuda-cholesky` to a
@@ -152,6 +160,6 @@ OMP_THREAD_LIMIT=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 \
   --workers 8 --large-pool-blas-threads 1 --block-size 128
 ```
 
-Each group runs its shallow stage and first deep block on one worker. Surviving candidates share the remaining deep draws across workers. The coordinator applies the stopping rule in draw order. A larger block amortizes dispatch overhead but can compute more unused draws near a stopping boundary.
+In a multiprocess batch the native kernels are compiled once and loaded by each worker. With more receiver groups than workers, the earlier groups run both stages on the worker holding their geometry. For the final groups (up to one group per worker), the worker runs screening and the first deep block, and the coordinator distributes the remaining deep draws in blocks. Stopping decisions use draw order. A larger block amortizes dispatch overhead but can compute more unused draws near a stopping boundary.
 
 Each worker loads the section and keeps its current receiver group in memory. Choose the worker count for the available memory and physical cores. The example limits OpenMP integration to one thread per worker. Pools above 768 points use the requested BLAS projection budget. For a few concurrent large pools, benchmark a larger BLAS budget within the available cores. The batch defaults are one worker and one projection thread. The single-group Python interface also accepts `large_pool_blas_threads` and retains its default of eight for large pools.

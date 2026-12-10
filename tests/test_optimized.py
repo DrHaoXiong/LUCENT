@@ -100,6 +100,10 @@ class OptimizedReplay(unittest.TestCase):
             settings = dict(shallow=(7,5), deep=(7,5), target=1, cutoff=1.)
             serial = calibrate_batch(path, "section", groups, **settings)
             parallel = calibrate_batch(path, "section", groups, workers=2, **settings)
+            cpu = calibrate_batch(path, "section", groups, sampler="cpu-cholesky", **settings)
+            cpu_parallel = calibrate_batch(path, "section", groups, workers=2,
+                                           sampler="cpu-cholesky", **settings)
+            self.assertEqual(cpu, cpu_parallel)
         self.assertEqual([row["id"] for row in serial], [12,3,9])
         self.assertEqual(serial, parallel)
 
@@ -114,6 +118,76 @@ class OptimizedReplay(unittest.TestCase):
             results = _deep_results(pool, ("R", "region"), np.array([0, 1]), np.array([0, 0]),
                                     [], (15, 9), 2, 2, 4)
         self.assertEqual([(r.hits, r.draws) for r in results], [(2, 2), (2, 4)])
+
+    def test_non_singleton_retirement_discards_pending_blocks(self):
+        from concurrent.futures import Future
+        pending = []
+
+        class Pool:
+            def submit(self, fn, key, ids, cutoffs, budget, begin, end):
+                future = Future()
+                # Stale blocks beyond the first must be cancelled, not awaited.
+                if begin == 0 or len(ids) == 2:
+                    flags = [int(i == 0 or len(ids) == 2) for i in ids]
+                    future.set_result(np.tile(flags, (end-begin, 1)))
+                else:
+                    pending.append(future)
+                    future.result = unexpected_result
+                return future
+
+        def unexpected_result():
+            self.fail("Consumed a block from the retired three-member set")
+
+        rows = _deep_results(Pool(), ('R', 'pool'), np.arange(3), np.zeros(3, int),
+                             [], (7, 11), 2, 2, 3)
+        self.assertEqual([(r.hits, r.draws) for r in rows], [(2, 2), (2, 4), (2, 4)])
+        self.assertTrue(pending and all(f.cancelled() for f in pending))
+
+    def test_certain_hit_shortcut_preserves_mixed_active_sets(self):
+        from lucent.calibration.optimized.sequential import certain_hits, sample
+        calls = []
+
+        def event(u, active):
+            calls.append((u, tuple(active)))
+            return np.array([int(i == 0 or u < 2) for i in active])
+
+        # The first contrast has k0=R. Both contrasts stay grouped while
+        # active together, so neither contrast's scoring path is altered.
+        wrapped = certain_hits(event, np.array([15, 14]), 15)
+        expected = sample(2, event, 7, 3)
+        calls.clear()
+        self.assertEqual(sample(2, wrapped, 7, 3), expected)
+        self.assertEqual(calls[0], (0, (0, 1)))
+        calls.clear()
+        np.testing.assert_array_equal(wrapped(5, np.array([0])), [1])
+        self.assertFalse(calls)
+
+    def test_multicontrast_iid_refit_short_block_preserves_outer_event(self):
+        from types import SimpleNamespace
+        from lucent.calibration.optimized.field_kernel import FieldKernel
+        raw = np.arange(12)
+        values, outside = raw.copy(), np.zeros_like(raw)
+        coeff = np.zeros((2, len(raw)))
+        coeff[0, [0, -1]] = [-1, 1]
+        coeff[1] = -coeff[0]
+        def constant_field(fit, eps):
+            return np.tile(raw[:, None], (1, eps.shape[1]))
+        with optimized_session() as session:
+            # Choose an interior normal quantile for each observed category,
+            # giving an exact tie to the outer score on every inner draw.
+            z = ndtri((raw + .5) / len(raw))
+            kernel = FieldKernel(session.fields, lambda be, fit, eps: np.tile(z[:, None], (1, eps.shape[1])),
+                                 values, outside)
+            def run(shape, budget):
+                fit = {"shape": shape, "values": values,
+                       "cumulative": np.linspace(0, 1, len(values) + 1)}
+                backend = SimpleNamespace(bootstrap=constant_field, fit=lambda _: fit)
+                return kernel.rounds(raw, values, outside, coeff, backend, fit, 17,
+                                     [0, 0], budget, 0, 1, refit, kernel.score)
+            short, full = run(0, 127), run(1, 127)
+            self.assertEqual(short[:3], full[:3])
+            self.assertEqual((short[3], full[3]), (8, 64))
+            self.assertEqual(run(0, 31), run(1, 31))
 
     def test_batch_cli_matches_serial_with_short_final_block(self):
         n = 36

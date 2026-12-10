@@ -26,7 +26,13 @@ class StratifiedBackend:
         lo, hi = cdf[self.strata, labels], cdf[self.strata, labels + 1]
         bounds = np.stack((lo[i], hi[i], lo[j], hi[j]))
         keys = np.vstack((self.base.distance_ids, bounds.view(np.int64)))
-        _, first, weight = np.unique(keys, axis=1, return_index=True, return_counts=True)
+        # Stable lexicographic ordering preserves each directed rectangle's
+        # first representative and the order of the weighted likelihood sum.
+        order = np.lexsort(keys[::-1])
+        ordered = keys[:, order]
+        starts = np.r_[0, 1 + np.flatnonzero(np.any(ordered[:, 1:] != ordered[:, :-1], axis=0))]
+        first = order[starts]
+        weight = np.diff(np.r_[starts, len(order)])
         limits = bounds[:, None, first]
         rho = self.base.geom.rho[:, first]
 

@@ -14,6 +14,90 @@ from lucent.provenance import core_mapping, nominate_channels
 
 
 class CoreTests(unittest.TestCase):
+    def test_knn_preserves_query_order_at_ties(self):
+        from scipy.spatial import cKDTree
+        for xy in (np.zeros((16, 2)), np.indices((4, 4)).reshape(2, -1).T):
+            for k in (1, 8, len(xy)-1):
+                rows = cKDTree(xy).query(xy, k=k+1)[1]
+                expected = np.concatenate([row[row != i][:k] for i, row in enumerate(rows)])
+                sender, receiver = directed_knn(xy, k)
+                np.testing.assert_array_equal(sender, np.repeat(np.arange(len(xy)), k))
+                np.testing.assert_array_equal(receiver, expected)
+
+    def test_edge_keys_preserve_direction_and_input_order(self):
+        from lucent.spatial import _has_duplicate_edges
+        for n in (70_000, 2**32, 2**32+1):
+            sender = np.array([n-1, 1, n-1], dtype=np.uint64)
+            receiver = np.array([1, n-1, 0], dtype=np.int64)
+            self.assertFalse(_has_duplicate_edges(sender, receiver, n))
+            self.assertTrue(_has_duplicate_edges(np.append(sender, sender[0]),
+                                                 np.append(receiver, receiver[0]), n))
+            np.testing.assert_array_equal(sender, [n-1, 1, n-1])
+            np.testing.assert_array_equal(receiver, [1, n-1, 0])
+
+    def test_count_validation_across_dtypes(self):
+        def section(counts):
+            n = len(counts)
+            empty = np.array([], dtype=int)
+            return SpatialData(counts.reshape(n, 1), ['L'], np.zeros((n, 2)),
+                               ['pool'] * n, empty, empty)
+
+        for valid in (np.array([], dtype=int), np.array([0, 2], dtype=np.int8),
+                      np.array([2**64-1], dtype=np.uint64), np.array([0., 2.])):
+            np.testing.assert_array_equal(section(valid).counts[:, 0], valid)
+        for invalid in ([-1], [0.5], [np.nan], [np.inf], [True]):
+            with self.assertRaisesRegex(ValueError, 'counts must'):
+                section(np.array(invalid))
+
+    def test_interval_tail_selection_preserves_broadcast_probabilities(self):
+        from scipy.special import ndtr
+        from lucent.calibration.copula import normal_interval
+        lower = np.array([-np.inf, -30., -1., -0., 0., .2, 8., 30.])[:, None]
+        upper = np.maximum(lower, np.array([-.5, 0., 1., 9., np.inf]))
+        expected = np.where(lower > 0, ndtr(-lower) - ndtr(-upper),
+                            ndtr(upper) - ndtr(lower))
+        np.testing.assert_array_equal(normal_interval(lower, upper), expected)
+
+    def test_repeated_quadrature_intervals_preserve_per_pair_order(self):
+        from lucent.calibration.copula import rectangle
+        rows = np.arange(384)
+        lo = np.array([0., .2, .75, .9])
+        hi = np.array([.2, .75, .9, 1.])
+        a, b = rows % 4, (rows // 4) % 4
+        args = (lo[a], hi[a], lo[b], hi[b], np.where(rows % 3, .5, 0.))
+        # Short chunks calculate every node separately. The full array reuses
+        # nodes for repeated intervals, including ties in the interval width.
+        chunks = [rectangle(*(v[j:j+64] for v in args), 256) for j in range(0, len(rows), 64)]
+        np.testing.assert_array_equal(rectangle(*args, 256), np.concatenate(chunks))
+
+    def test_shared_stream_keeps_per_contrast_stops_and_ties(self):
+        from lucent.calibration.refit import calibrate_count_reference_multi
+
+        class IndependentCounts:
+            def fit(self, raw):
+                return {}
+
+            def bootstrap(self, fit, draws):
+                return (draws > 0).astype(int)
+
+        raw = np.tile([0, 0, 1, 1], 6)
+        contrast = raw - raw.mean()
+        weak = contrast.copy()
+        weak[:10] *= -1
+        weak -= weak.mean()
+        contrasts = [contrast, weak, -contrast, np.zeros_like(contrast)]
+        values, outside = np.array([0, 1]), np.array([5, 4])
+        for decision in (True, False):
+            cfg = CountCalibrationConfig(inner_draws=13, outer_draws=23, inner_batch=5,
+                                         decision_only=decision, alphas=(.25,))
+            opts = dict(config=cfg, seed=19)
+            separate = [calibrate_count_reference(raw, c, values, outside, IndependentCounts(), **opts)
+                        for c in contrasts]
+            shared = calibrate_count_reference_multi(raw, contrasts, values, outside, IndependentCounts(), **opts)
+            self.assertEqual(shared, separate)
+            self.assertEqual(shared[2]['p'], 1.)
+            self.assertFalse(shared[3]['evaluable'])
+
     def test_pair_groups_preserve_order_and_first_orientation(self):
         distances = np.array([1, 0, 1, 0, 1])
         for categories in (8, 2**32):

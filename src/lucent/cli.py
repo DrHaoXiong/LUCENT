@@ -35,11 +35,11 @@ def main(argv=None):
     batch.add_argument('--config', required=True, type=Path, help='Positive hypotheses and budgets JSON')
     batch.add_argument('--output', required=True, type=Path)
     for command in (test, batch):
-        command.add_argument('--sampler', choices=('eigen', 'cuda-cholesky'), default='eigen',
+        command.add_argument('--sampler', choices=('eigen', 'cpu-cholesky', 'cuda-cholesky'), default='eigen',
                              help='Gaussian field sampler (default: eigen on CPU)')
     batch.add_argument('--workers', type=int, default=1, help='Outer worker processes')
     batch.add_argument('--large-pool-blas-threads', type=int, default=1,
-                       help='BLAS projection threads per worker for pools above 768 points')
+                       help='BLAS threads per worker for large-pool projection and CPU Cholesky factorization (above 768 points)')
     batch.add_argument('--block-size', type=int, default=128, help='Deep outer draws per block')
     mapping = commands.add_parser('map', help='Construct a channel provenance ledger')
     for name in ('variants', 'genes', 'catalogue', 'output'):

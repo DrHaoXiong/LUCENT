@@ -29,6 +29,16 @@ class ThreadedBackend:
     def probability(self,func,al,ah,bl,bh,r,order=None):
         args=np.broadcast_arrays(al,ah,bl,bh,r);shape=args[-1].shape;size=args[-1].size
         threshold=1024 if order else 16384
+        if func is fast_rectangle and order is None:
+            # Marginal bounds are shared by the correlation-grid rows. Keep
+            # them compact when the usual flat chunks end on row boundaries.
+            if self.threads <= 1 or size < threshold:
+                return func(al, ah, bl, bh, r)
+            if (len(shape) == 2 and np.shape(r) == shape and shape[0] % self.threads == 0
+                    and all(np.shape(x) == (1, shape[1]) for x in (al, ah, bl, bh))):
+                futures = [self.executor.submit(func, al, ah, bl, bh, block)
+                           for block in np.split(r, self.threads)]
+                return np.concatenate([future.result() for future in futures])
         if self.threads<=1 or size<threshold:return func(*args) if order is None else func(*args,order)
         flat=[a.ravel() for a in args];cuts=np.linspace(0,size,self.threads+1,dtype=int)
         def part(lo,hi):

@@ -7,9 +7,21 @@ from scipy.spatial.distance import cdist
 from lucent.calibration.copula import CountGeometry, GRID_FRACTIONS, GRID_RANGES
 from lucent.calibration.geometry import LazyGeometryModel
 from lucent.calibration.optimized import _Session
+from lucent.calibration.pair_selection import ranked_pairs
 
 
 class ReceiverGeometryTests(unittest.TestCase):
+    def test_streamed_distance_ranks_match_stable_ties_across_blocks(self):
+        from scipy.spatial.distance import pdist
+        rng = np.random.default_rng(81)
+        for xy in (rng.integers(0, 50, (1500, 2)), np.zeros((1026, 2))):
+            distances = pdist(xy)
+            ranks = np.r_[np.arange(1024), rng.choice(len(distances), 1024, replace=False)]
+            expected = np.argsort(distances, kind='stable')[ranks]
+            ids, sampled = ranked_pairs(xy, ranks)
+            np.testing.assert_array_equal(ids, expected)
+            np.testing.assert_array_equal(sampled, distances[expected])
+
     def test_replay_dense_receiver_geometry(self):
         rng = np.random.default_rng(65)
         for xy in (rng.normal(size=(9, 2)), rng.normal(size=(120, 2)),

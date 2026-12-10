@@ -8,7 +8,7 @@ class CPUBackend(ThreadedBackend):
     def __init__(self,geom,threads=4,*,large_pool_blas_threads=8,sampler="eigen"):
         if type(large_pool_blas_threads) is not int or large_pool_blas_threads < 1:
             raise ValueError("large_pool_blas_threads must be a positive integer")
-        if sampler not in ("eigen", "cuda-cholesky"):
+        if sampler not in ("eigen", "cpu-cholesky", "cuda-cholesky"):
             raise ValueError("Unknown Gaussian field sampler")
         self.cuda = None
         if sampler == "cuda-cholesky":
@@ -16,7 +16,13 @@ class CPUBackend(ThreadedBackend):
             if getattr(geom, "cuda_sampler", None) is None:
                 geom.cuda_sampler = CudaCholesky(geom.model)
             self.cuda = geom.cuda_sampler
-        self.split_innovations = self.cuda is not None
+        self.cpu_cholesky = None
+        if sampler == "cpu-cholesky":
+            from .cholesky import CPUCholesky
+            if getattr(geom, "cpu_sampler", None) is None:
+                geom.cpu_sampler = CPUCholesky(geom.model)
+            self.cpu_cholesky = geom.cpu_sampler
+        self.split_innovations = sampler != "eigen"
         super().__init__(geom,threads);self.spectral={}
         self.projection_threads = 1 if geom.n <= 768 else large_pool_blas_threads
     def project(self,fit,eps):
@@ -24,6 +30,9 @@ class CPUBackend(ThreadedBackend):
         if shape.group==0:z=eps
         elif self.cuda is not None:
             z = self.cuda.project(shape, eps)
+        elif self.cpu_cholesky is not None:
+            with self.controller.limit(limits=self.projection_threads, user_api="blas"):
+                z = self.cpu_cholesky.project(shape, eps)
         else:
             if index not in self.spectral:self.spectral[index]=(self.geom.model.bases[shape.group],np.sqrt(shape.eigenvalues))
             basis,root=self.spectral[index]

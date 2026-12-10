@@ -92,8 +92,13 @@ def calibrate_count_reference(
     backend_factory: Callable[[], CountBackend] | None = None,
 ) -> dict[str, Any]:
     """Compute RC1 p or finite-MC bounds; SC is an explicit baseline option."""
-    cfg = config or CountCalibrationConfig()
-    raw, c, values, outside = map(np.asarray, (raw, contrast, values, outside))
+    return calibrate_count_reference_multi(
+        raw, [contrast], values, outside, backend, seed=seed, config=config,
+        fitted=fitted, backend_factory=backend_factory,
+    )[0]
+
+
+def _initial_result(raw, c, values, outside, cfg):
     if raw.ndim != 1 or c.shape != raw.shape or len(raw) < 2:
         raise ValueError("Complete receiver and contrast must be matching vectors")
     if values.ndim != 1 or len(values) < 1 or values[0] != 0:
@@ -136,6 +141,19 @@ def calibrate_count_reference(
             "p_sc": 1.0,
             "reject": {str(a): False for a in cfg.alphas},
         }
+    return result
+
+
+def calibrate_count_reference_multi(raw, contrasts, values, outside, backend, *, seed,
+                                    config=None, fitted=None, backend_factory=None):
+    """Calibrate contrasts sharing one receiver reference and Monte Carlo stream."""
+    cfg = config or CountCalibrationConfig()
+    raw, values, outside = map(np.asarray, (raw, values, outside))
+    contrasts = [np.asarray(c) for c in contrasts]
+    results = [_initial_result(raw, c, values, outside, cfg) for c in contrasts]
+    active = [i for i, row in enumerate(results) if row["evaluable"] and row["p"] is None]
+    if not active:
+        return results
     if backend is None:
         if backend_factory is None:
             raise ValueError("Positive scores require a calibration backend")
@@ -143,55 +161,67 @@ def calibrate_count_reference(
     fit = fitted if fitted is not None else backend.fit(raw)
     observed_rng = _rng(seed, "observed_inner")
     batch = cfg.inner_batch if getattr(backend, "split_innovations", False) else cfg.inner_draws
-    observed_exceed = 0
+    thresholds = [0] * len(results)
     for offset in range(0, cfg.inner_draws, batch):
         draws = min(batch, cfg.inner_draws - offset)
         e = innovations(backend, fit, observed_rng, len(raw), draws)
         field = positive_ecdf(backend.bootstrap(fit, e), values, outside)
-        observed_exceed += int(np.count_nonzero(_score(c, field) >= t))
-    p_sc = (observed_exceed + 1) / (cfg.inner_draws + 1)
-    result["p_sc"] = p_sc
+        for i in active:
+            thresholds[i] += int(np.count_nonzero(_score(contrasts[i], field) >= results[i]["score"]))
+    for i in active:
+        row = results[i]
+        p_sc = (thresholds[i] + 1) / (cfg.inner_draws + 1)
+        row["p_sc"] = p_sc
+        if cfg.method == "sc":
+            row.update(p=p_sc, p_interval=[p_sc, p_sc], reject={str(a): p_sc < a for a in cfg.alphas})
     if cfg.method == "sc":
-        return {
-            **result,
-            "p": p_sc,
-            "p_interval": [p_sc, p_sc],
-            "reject": {str(a): p_sc < a for a in cfg.alphas},
-        }
-    hits = 0
+        return results
+
     for b in range(cfg.outer_draws):
         outer = backend.bootstrap(fit, innovations(backend, fit, _rng(seed, "outer", b), len(raw), 1))
         outer_y = positive_ecdf(outer, values, outside)
-        tb = float(_score(c, outer_y)[0])
-        if np.ptp(outer_y) <= 1e-15 or tb <= 1e-12:
-            qualifies = p_sc >= 1.0
-        else:
+        # Keep the scalar reduction order for ties at the exceedance threshold.
+        scores = {i: float(_score(contrasts[i], outer_y)[0]) for i in active}
+        pending = [i for i in active if scores[i] > 1e-12] if np.ptp(outer_y) > 1e-15 else []
+        qualifies = {i: results[i]["p_sc"] >= 1.0 for i in active}
+        if pending:
             fb = backend.fit(outer[:, 0])
-            result["fits"] += 1
             inner_rng = _rng(seed, "inner", b)
-            count = done = 0
-            # Inner p <= p_sc iff exceedance count <= observed_exceed.
-            while done < cfg.inner_draws:
+            counts = {i: 0 for i in pending}
+            for i in pending:
+                results[i]["fits"] += 1
+            done = 0
+            while pending:
                 size = min(cfg.inner_batch, cfg.inner_draws - done)
                 eps = innovations(backend, fb, inner_rng, len(raw), size)
-                yy = positive_ecdf(backend.bootstrap(fb, eps), values, outside)
-                count += int(np.count_nonzero(_score(c, yy) >= tb))
+                field = positive_ecdf(backend.bootstrap(fb, eps), values, outside)
                 done += size
-                if (
-                    count > observed_exceed or count + cfg.inner_draws - done <= observed_exceed
-                ):
-                    break
-            result["inner_generated"] += done
-            qualifies = count <= observed_exceed
-        hits += int(qualifies)
-        completed = b + 1
-        low = (hits + 1) / (cfg.outer_draws + 1)
-        high = (hits + cfg.outer_draws - completed + 1) / (cfg.outer_draws + 1)
-        resolved = all(high < a or low >= a for a in cfg.alphas)
-        if cfg.decision_only and resolved:
+                continuing = []
+                for i in pending:
+                    counts[i] += int(np.count_nonzero(_score(contrasts[i], field) >= scores[i]))
+                    if counts[i] > thresholds[i] or counts[i] + cfg.inner_draws - done <= thresholds[i]:
+                        qualifies[i] = counts[i] <= thresholds[i]
+                        results[i]["inner_generated"] += done
+                    else:
+                        continuing.append(i)
+                pending = continuing
+        continuing = []
+        for i in active:
+            row = results[i]
+            row["outer_hits"] += int(qualifies[i])
+            hits = row["outer_hits"]
+            completed = b + 1
+            low = (hits + 1) / (cfg.outer_draws + 1)
+            high = (hits + cfg.outer_draws - completed + 1) / (cfg.outer_draws + 1)
+            resolved = all(high < a or low >= a for a in cfg.alphas)
+            if completed == cfg.outer_draws or (cfg.decision_only and resolved):
+                row.update(outer_done=completed, p_interval=[low, high],
+                           p=low if completed == cfg.outer_draws else None,
+                           reject={str(a): high < a for a in cfg.alphas},
+                           decision_exact_for_frozen_MC_budget=True)
+            else:
+                continuing.append(i)
+        active = continuing
+        if not active:
             break
-    result.update(outer_done=completed, outer_hits=hits, p_interval=[low, high])
-    result["p"] = low if completed == cfg.outer_draws else None
-    result["reject"] = {str(a): high < a for a in cfg.alphas}
-    result["decision_exact_for_frozen_MC_budget"] = True
-    return result
+    return results

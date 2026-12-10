@@ -1,6 +1,6 @@
 """Float64 Cholesky sampler for the exponential spatial reference."""
 import numpy as np
-from scipy.spatial.distance import cdist
+from .cholesky import spatial_kernel, spatial_sites
 
 
 class CudaCholesky:
@@ -22,11 +22,8 @@ class CudaCholesky:
         self.model = model
         self.factors = {}
         # Coincident sites share a spatial innovation and retain independent nuggets.
-        unique, first, inverse = np.unique(model.xy, axis=0, return_index=True, return_inverse=True)
-        repeated = len(unique) < model.n
-        self.xy = unique if repeated else model.xy
-        self.first = first if repeated else None
-        self.inverse = cp.asarray(inverse.ravel()) if repeated else None
+        self.xy, self.first, inverse = spatial_sites(model)
+        self.inverse = cp.asarray(inverse) if inverse is not None else None
 
     def project(self, shape, eps):
         cp = self.cp
@@ -35,9 +32,7 @@ class CudaCholesky:
             raise ValueError("Spatial Cholesky sampling requires two independent innovations per site")
         with self.device:
             if shape.group not in self.factors:
-                kernel = cdist(self.xy, self.xy)
-                kernel /= -(self.model.scale * shape.range_multiplier)
-                np.exp(kernel, out=kernel)
+                kernel = spatial_kernel(self.xy, self.model.scale, shape.range_multiplier)
                 with self.errstate(linalg="raise"):
                     self.factors[shape.group] = cp.linalg.cholesky(cp.asarray(kernel))
             spatial_noise = eps[:n] if self.first is None else eps[self.first]

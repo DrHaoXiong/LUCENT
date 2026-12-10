@@ -17,7 +17,10 @@ def build(directory):
     path = Path(directory) / "layer4.so"
     subprocess.run(["cc", "-std=c11", "-O3", "-ffp-contract=off", "-fno-fast-math",
                     "-fPIC", "-shared", str(source), "-o", str(path), "-lm"], check=True)
-    lib = ctypes.CDLL(str(path))
+
+
+def load(directory):
+    lib = ctypes.CDLL(str(Path(directory) / "layer4.so"))
     p, i, long = ctypes.c_void_p, ctypes.c_int, ctypes.c_int64
     for name, args in [
         ("bind_normal", [p,p]), ("prepare_guards", [i,p,p,p]),
@@ -137,9 +140,12 @@ class FieldKernel:
             rng = rc._rng(group_seed,"inner",u)
             counts = np.zeros_like(k)
             done = 0
+            # IID fields bypass BLAS; changing their batch width reproduces the
+            # same columns. Preserve full-budget tie diagnostics for R <= 64.
+            short_first = self.small_first or (refit["shape"] == 0 and r > 64)
             while len(active):
                 size = 64
-                if self.small_first and len(active)==1 and k[active[0]]==0 and done<56:
+                if short_first and len(active)==1 and k[active[0]]==0 and done<56:
                     size = 8 if done==0 else (16 if done==8 else 32)
                 size = min(size,r-done)
                 eps = innovations(backend, refit, rng, len(raw), size)
