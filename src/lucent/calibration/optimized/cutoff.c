@@ -3,6 +3,12 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(LUCENT_SCALAR_ONLY)
+#define LUCENT_VECTOR_BINS 1
+#include <immintrin.h>
+#endif
 
 typedef double (*special_fn)(double, int);
 static special_fn normal_cdf, normal_quantile;
@@ -53,25 +59,89 @@ void labels(int n, const double *z, int ncut, const double *cum, const double *l
     for (int i=0; i<n; ++i) out[i]=bin(z[i],ncut,cum,lo,hi);
 }
 
+static void category_ranks(int k, const int64_t *counts, double *ranks) {
+    int64_t total=0, prefix=0;
+    for (int j=1; j<k; ++j) total+=counts[j];
+    ranks[0]=0.0;
+    for (int j=1; j<k; ++j) {
+        prefix+=counts[j];
+        ranks[j]=(prefix-0.5*counts[j]+0.5)/(total>0 ? total : 1);
+    }
+}
+
+#ifdef LUCENT_VECTOR_BINS
+/* Bound the stack scratch independently of the caller's pool and support. */
+enum { MAX_RECEIVERS = 1024, MAX_LEVELS = 64, MAX_CUTS = 16 };
+
+__attribute__((target("avx2")))
+static int transform_four_fields(int n, int batches, int k, int ncut, int64_t si,
+        const double *z, const double *cum, const double *lo, const double *hi,
+        const int64_t *mapping, const int64_t *outside, const double *contrast, double *out) {
+    uint8_t bins[MAX_RECEIVERS][4];
+    int64_t counts[4][MAX_LEVELS];
+    double ranks[4][MAX_LEVELS];
+    int b = 0;
+    for (; b <= batches-4; b+=4) {
+        for (int lane=0; lane<4; ++lane)
+            memcpy(counts[lane], outside, (size_t)k*sizeof(*outside));
+        for (int i=0; i<n; ++i) {
+            const double *row = z+i*si+b;
+            __m256d value = _mm256_loadu_pd(row);
+            __m256i index = _mm256_setzero_si256();
+            __m256d guarded = _mm256_setzero_pd();
+            for (int j=0; j<ncut; ++j) {
+                __m256d above = _mm256_cmp_pd(value, _mm256_set1_pd(hi[j]), _CMP_GT_OQ);
+                __m256d below_lo = _mm256_cmp_pd(value, _mm256_set1_pd(lo[j]), _CMP_LT_OQ);
+                index = _mm256_sub_epi64(index, _mm256_castpd_si256(above));
+                /* Both comparisons are false on a guard boundary or NaN. */
+                guarded = _mm256_or_pd(guarded, _mm256_andnot_pd(_mm256_or_pd(above, below_lo),
+                                          _mm256_castsi256_pd(_mm256_set1_epi64x(-1))));
+            }
+            int64_t local[4];
+            _mm256_storeu_si256((__m256i *)local, index);
+            int mask = _mm256_movemask_pd(guarded);
+            for (int lane=0; lane<4; ++lane) {
+                if (mask & (1<<lane)) local[lane] = bin(row[lane], ncut, cum, lo, hi);
+                uint8_t level = (uint8_t)mapping[local[lane]];
+                bins[i][lane] = level;
+                ++counts[lane][level];
+            }
+        }
+        for (int lane=0; lane<4; ++lane) category_ranks(k, counts[lane], ranks[lane]);
+        double sums[4] = {0};
+        for (int i=0; i<n; ++i) {
+            for (int lane=0; lane<4; ++lane) {
+                double rank = ranks[lane][bins[i][lane]];
+                if (contrast) sums[lane] += contrast[i]*rank;
+                else out[(size_t)i*batches+b+lane] = rank;
+            }
+        }
+        if (contrast) memcpy(out+b, sums, sizeof(sums));
+    }
+    return b;
+}
+#endif
+
 /* Read one projected field, count its section-wide categories, then produce either
    a scalar contrast or the receiver-by-field matrix consumed by all contrasts. */
 void transform(int n, int batches, int k, int ncut, int64_t si, int64_t sb,
                const double *z, const double *cum, const double *lo, const double *hi,
                const int64_t *mapping, const int64_t *outside, const double *contrast,
                int64_t *bins, int64_t *counts, double *ranks, double *out) {
-    for (int b=0; b<batches; ++b) {
+    int b = 0;
+#ifdef LUCENT_VECTOR_BINS
+    if (sb == 1 && batches >= 4 && n <= MAX_RECEIVERS && k <= MAX_LEVELS &&
+            ncut >= 2 && ncut <= MAX_CUTS && __builtin_cpu_supports("avx2"))
+        b = transform_four_fields(n, batches, k, ncut, si, z, cum, lo, hi,
+                                  mapping, outside, contrast, out);
+#endif
+    for (; b<batches; ++b) {
         for (int j=0; j<k; ++j) counts[j]=outside[j];
         for (int i=0; i<n; ++i) {
             bins[i]=mapping[bin(z[i*si+b*sb],ncut,cum,lo,hi)];
             ++counts[bins[i]];
         }
-        int64_t total=0, prefix=0;
-        for (int j=1; j<k; ++j) total+=counts[j];
-        ranks[0]=0.0;
-        for (int j=1; j<k; ++j) {
-            prefix+=counts[j];
-            ranks[j]=(prefix-0.5*counts[j]+0.5)/(total>0 ? total : 1);
-        }
+        category_ranks(k, counts, ranks);
         if (contrast) {
             double s=0.0;
             for (int i=0; i<n; ++i) s+=contrast[i]*ranks[bins[i]];

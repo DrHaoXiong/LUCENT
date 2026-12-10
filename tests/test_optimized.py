@@ -24,6 +24,41 @@ from lucent.cli import main
 from lucent.spatial import SpatialData, prepare_hypothesis
 
 
+@unittest.skipUnless(platform.system() == "Linux", "Linux native field kernel")
+class BinningReplay(unittest.TestCase):
+    def test_batched_scores_and_ranks_match_scalar_fields(self):
+        from lucent.calibration.optimized import field_kernel
+
+        rng = np.random.default_rng(784)
+        with tempfile.TemporaryDirectory() as tmp:
+            field_kernel.build(tmp)
+            library = field_kernel.load(tmp)
+            for n, width, levels, ncut in [(25, 3, 9, 2), (31, 4, 9, 2),
+                                            (1024, 7, 64, 16), (1025, 5, 64, 16),
+                                            (63, 8, 65, 16), (35, 11, 60, 17),
+                                            (31, 6, 9, 0), (33, 64, 10, 4)]:
+                with self.subTest(n=n, width=width, levels=levels, ncut=ncut):
+                    values = np.arange(levels)
+                    support = values[np.linspace(0, levels-1, ncut+1, dtype=int)]
+                    prob = np.linspace(0, 1, ncut+2)
+                    if ncut == 4:
+                        # Extreme and repeated cutoffs also exercise the rounded-CDF fallback.
+                        prob[1:5] = [1e-16, .5, .5, 1-1e-16]
+                    fit = {"values": support, "cumulative": prob}
+                    kernel = field_kernel.FieldKernel(library, None, values, rng.integers(0, 10, levels))
+                    cuts = field_kernel.Cutoffs(library, prob[1:-1])
+                    probes = np.concatenate([cuts.lo, cuts.hi, np.nextafter(cuts.lo, -np.inf),
+                                             np.nextafter(cuts.hi, np.inf), ndtri(prob), [np.nan]])
+                    z = rng.normal(size=(n, width))
+                    z.flat[:len(probes)] = probes
+                    for contrast in (None, rng.normal(size=n)):
+                        single = [kernel.transform(fit, z[:, i:i+1], contrast) for i in range(width)]
+                        expected = np.concatenate(single, axis=-1).view(np.uint64)
+                        for layout in (z, np.asfortranarray(z), z[::-1].copy()[::-1]):
+                            actual = kernel.transform(fit, layout, contrast)
+                            np.testing.assert_array_equal(actual.view(np.uint64), expected)
+
+
 @unittest.skipUnless(platform.system() == "Linux" and platform.machine() == "x86_64"
                      and "avx2" in Path("/proc/cpuinfo").read_text().split(),
                      "Linux x86-64 AVX2 kernels")
