@@ -178,12 +178,15 @@ def calibrate_count_reference_multi(raw, contrasts, values, outside, backend, *,
         return results
 
     for b in range(cfg.outer_draws):
-        outer = backend.bootstrap(fit, innovations(backend, fit, _rng(seed, "outer", b), len(raw), 1))
-        outer_y = positive_ecdf(outer, values, outside)
-        # Keep the scalar reduction order for ties at the exceedance threshold.
-        scores = {i: float(_score(contrasts[i], outer_y)[0]) for i in active}
-        pending = [i for i in active if scores[i] > 1e-12] if np.ptp(outer_y) > 1e-15 else []
-        qualifies = {i: results[i]["p_sc"] >= 1.0 for i in active}
+        # Every simulated exceedance count is at most R, including the
+        # degenerate-field case. Such contrasts need only the stopping bookkeeping.
+        qualifies = {i: thresholds[i] == cfg.inner_draws for i in active}
+        pending = [i for i in active if not qualifies[i]]
+        if pending:
+            outer = backend.bootstrap(fit, innovations(backend, fit, _rng(seed, "outer", b), len(raw), 1))
+            outer_y = positive_ecdf(outer, values, outside)
+            scores = {i: float(_score(contrasts[i], outer_y)[0]) for i in pending}
+            pending = [i for i in pending if scores[i] > 1e-12] if np.ptp(outer_y) > 1e-15 else []
         if pending:
             fb = backend.fit(outer[:, 0])
             inner_rng = _rng(seed, "inner", b)

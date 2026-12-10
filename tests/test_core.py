@@ -14,6 +14,53 @@ from lucent.provenance import core_mapping, nominate_channels
 
 
 class CoreTests(unittest.TestCase):
+    def test_count_categories_matches_sorted_inverse_and_skips_empty_bins(self):
+        from lucent.calibration.threaded import count_categories
+        for raw in (np.array([3, 0, 3, 0, 0], dtype=np.int32),
+                    np.array([2, 2, 2], dtype=np.uint64), np.array([0, 2**63], dtype=np.uint64),
+                    np.array([], dtype=int), np.array([0., 1., 0.])):
+            expected = np.unique(raw, return_inverse=True, return_counts=True)
+            for actual, ref in zip(count_categories(raw), expected):
+                self.assertEqual(actual.dtype, ref.dtype)
+                np.testing.assert_array_equal(actual, ref)
+
+    def test_saturated_observed_count_skips_refits_and_keeps_stopping_bounds(self):
+        from lucent.calibration.refit import calibrate_count_reference_multi
+
+        raw = np.array([0, 1, 1, 0])
+        values, outside = np.array([0, 1]), np.zeros(2, dtype=int)
+        tied = np.array([-1., 1., 0., 0.])
+        other = np.array([0., 0., 1., -1.])
+
+        class Backend:
+            calls = 0
+
+            def fit(self, field):
+                return {}
+
+            def bootstrap(self, fit, eps):
+                self.calls += 1
+                column = raw if eps.shape[1] == 1 else [0, 1, 0, 1]
+                return np.repeat(np.asarray(column)[:, None], eps.shape[1], axis=1)
+
+        for decision_only in (False, True):
+            cfg = CountCalibrationConfig(inner_draws=4, outer_draws=9,
+                                         alphas=(.35,), decision_only=decision_only)
+            backend = Backend()
+            result = calibrate_count_reference(raw, tied, values, outside, backend, seed=3, config=cfg)
+            self.assertEqual(backend.calls, 1)
+            self.assertEqual(result['fits'], 0)
+            self.assertEqual(result['inner_generated'], 0)
+            done = 3 if decision_only else 9
+            self.assertEqual((result['outer_done'], result['outer_hits']), (done, done))
+            self.assertEqual(result['p_interval'], [(done+1)/10, 1.])
+            self.assertEqual(result['p'], None if decision_only else 1.)
+            mixed = calibrate_count_reference_multi(raw, [other, tied], values, outside,
+                                                    Backend(), seed=3, config=cfg)
+            self.assertEqual(mixed[1], result)
+            self.assertEqual(mixed[0], calibrate_count_reference(
+                raw, other, values, outside, Backend(), seed=3, config=cfg))
+
     def test_knn_preserves_query_order_at_ties(self):
         from scipy.spatial import cKDTree
         for xy in (np.zeros((16, 2)), np.indices((4, 4)).reshape(2, -1).T):

@@ -48,9 +48,16 @@ class ReceiverGeometryTests(unittest.TestCase):
         xy = np.indices((4, 4)).reshape(2, -1).T.astype(float)
         first = session._receiver_geometry(section, xy)
         basis = first.model.decompose(1)[1]
+        from types import SimpleNamespace
+        first.cpu_sampler = SimpleNamespace(factors={1: basis})
+        first.cuda_sampler = SimpleNamespace(factors={1: basis})
         reused = session._receiver_geometry(section, xy.copy())
         self.assertIs(reused.model.decompose(1)[1], basis)
+        self.assertIs(reused.cpu_sampler.factors[1], basis)
+        self.assertIs(reused.cuda_sampler.factors[1], basis)
         reordered = session._receiver_geometry(section, xy[::-1])
         self.assertIsNot(first, reordered)
         self.assertFalse(first.model._decompositions)
+        self.assertFalse(first.cpu_sampler.factors)
+        self.assertFalse(first.cuda_sampler.factors)
         self.assertIsNot(reordered, session._receiver_geometry(object(), xy[::-1]))

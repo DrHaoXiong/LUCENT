@@ -8,6 +8,20 @@ from .rectangles import fast_rectangle
 from .copula import rectangle
 
 
+def count_categories(raw):
+    """Sorted observed levels, their inverse map and frequencies for a receiver."""
+    raw = np.asarray(raw)
+    if (raw.ndim != 1 or raw.dtype.kind not in 'iu' or not raw.size
+            or raw.min() < 0 or raw.max() >= raw.size):
+        return np.unique(raw, return_inverse=True, return_counts=True)
+    # Bound the histogram by the pool size even for very large count values.
+    indices = raw.astype(np.intp, copy=False)
+    histogram = np.bincount(indices)
+    levels = np.flatnonzero(histogram)
+    inverse = (np.cumsum(histogram != 0) - 1)[indices]
+    return levels.astype(raw.dtype, copy=False), inverse, histogram[levels]
+
+
 def grouped_pair_indices(distance_ids, left, right, categories):
     """Group by distance and unordered count categories, retaining the first pair's orientation."""
     lower, upper = np.minimum(left, right), np.maximum(left, right)
@@ -46,7 +60,7 @@ class ThreadedBackend:
         futures=[self.executor.submit(part,int(lo),int(hi)) for lo,hi in zip(cuts[:-1],cuts[1:])]
         return np.concatenate([f.result() for f in futures]).reshape(shape)
     def fit(self,raw):
-        t=time.perf_counter();self.fits+=1;values,labels,counts=np.unique(raw,return_inverse=True,return_counts=True)
+        t=time.perf_counter();self.fits+=1;values,labels,counts=count_categories(raw)
         if len(values)<2:raise ValueError('RESPONSE_CONSTANT')
         cumulative=np.r_[0.,np.cumsum(counts)/len(raw)]
         left,right=labels[self.geom.pairs[:,0]],labels[self.geom.pairs[:,1]]

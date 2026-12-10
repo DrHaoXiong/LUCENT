@@ -54,6 +54,12 @@ class OptimizedReplay(unittest.TestCase):
                 result = make_fit(session.row_bounds, new)(backend, raw)
                 np.testing.assert_equal(result, reference)
                 self.assertLess(new["evaluated"], old["evaluated"])
+            # A closed group releases its backend before cyclic GC, while the
+            # session can keep the same geometry for the next receptor.
+            import weakref
+            closed_backend = weakref.ref(backend)
+            del backend, group
+            self.assertIsNone(closed_backend())
 
     def test_tail_bounds_preserve_best_two_on_an_exhaustive_grid(self):
         # The rare opposite-tail pair needs quadrature at high correlation.

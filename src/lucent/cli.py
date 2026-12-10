@@ -74,7 +74,8 @@ def main(argv=None):
                                      sampler=args.sampler, **config)
             result['sampler'] = args.sampler
             result['software_version'] = __version__
-            result['input_sha256'] = hashlib.sha256(args.input.read_bytes()).hexdigest()
+            with args.input.open('rb') as handle:
+                result['input_sha256'] = hashlib.file_digest(handle, 'sha256').hexdigest()
             result['config_sha256'] = hashlib.sha256(args.config.read_bytes()).hexdigest()
             write_json(args.output, result)
         elif args.command == 'batch':

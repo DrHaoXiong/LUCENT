@@ -8,7 +8,7 @@ import numpy as np
 from scipy.special import ndtr, ndtri, cython_special
 from ..copula import quadrature, rectangle
 from ..rectangles import fast_rectangle
-from ..threaded import grouped_pair_indices
+from ..threaded import count_categories, grouped_pair_indices
 
 
 def ptr(arr):
@@ -101,7 +101,7 @@ def make_fit(bounds,counters,tighten=False):
     def fit(self,raw):
         start=time.perf_counter()
         self.fits+=1
-        values,labels,counts=np.unique(raw,return_inverse=True,return_counts=True)
+        values,labels,counts=count_categories(raw)
         n=len(values)
         if n<2: raise ValueError("RESPONSE_CONSTANT")
         cumulative=np.r_[0.,np.cumsum(counts)/len(raw)]

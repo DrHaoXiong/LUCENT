@@ -76,6 +76,10 @@ class _Session:
         if self.geometry is not None:
             # Model shapes refer back to the model. Release large bases before GC.
             self.geometry.model._decompositions.clear()
+            for name in ("cpu_sampler", "cuda_sampler"):
+                sampler = getattr(self.geometry, name, None)
+                if sampler is not None:
+                    sampler.factors.clear()
             self.geometry = None
             self.geometry_section = None
 
@@ -118,6 +122,9 @@ class _Session:
             contrasts = np.stack([row["contrast"] for row in rows])
             yield raw, values, outside, contrasts, backend, backend.fit(raw), fields
         finally:
+            # The instance-bound native fit otherwise keeps its own backend
+            # (including the dense spectral cache) alive until cyclic GC.
+            backend.__dict__.pop("fit", None)
             moments.close()
             backend.close()
 

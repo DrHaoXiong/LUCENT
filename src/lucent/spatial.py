@@ -40,7 +40,7 @@ class SpatialData:
             raise ValueError('counts, genes, coordinates and labels must align')
         if self.genes.ndim != 1 or len(set(self.genes)) != len(self.genes):
             raise ValueError('genes must be a unique one-dimensional array')
-        if any(not x.strip() for x in self.genes) or any(not x.strip() for x in self.labels):
+        if any(not x.strip() for x in self.genes) or any(not x.strip() for x in np.unique(self.labels)):
             raise ValueError('genes and labels must be nonempty')
         if self.counts.dtype.kind in 'iu':
             invalid_counts = (self.counts.dtype.kind == 'i' and self.counts.size > 0
@@ -60,10 +60,11 @@ class SpatialData:
             raise ValueError('edges must be distinct directed non-self edges')
         if self.anatomy is not None:
             self.anatomy = np.asarray(self.anatomy)
-            if (self.anatomy.shape != (n,) or self.anatomy.dtype.kind not in 'US'
-                    or any(not name.strip() for name in self.anatomy.astype(str))):
+            if self.anatomy.shape != (n,) or self.anatomy.dtype.kind not in 'US':
                 raise ValueError('anatomy must contain a named stratum for each observation')
-            self.anatomy = self.anatomy.astype(str)
+            self.anatomy = self.anatomy.astype(str, copy=False)
+            if any(not name.strip() for name in np.unique(self.anatomy)):
+                raise ValueError('anatomy must contain a named stratum for each observation')
         if self.total_depth is not None:
             self.total_depth = np.asarray(self.total_depth, dtype=float)
             if (self.total_depth.shape != (n,) or not np.isfinite(self.total_depth).all()

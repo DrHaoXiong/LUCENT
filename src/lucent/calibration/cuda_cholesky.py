@@ -35,11 +35,18 @@ class CudaCholesky:
                 kernel = spatial_kernel(self.xy, self.model.scale, shape.range_multiplier)
                 with self.errstate(linalg="raise"):
                     self.factors[shape.group] = cp.linalg.cholesky(cp.asarray(kernel))
-            spatial_noise = eps[:n] if self.first is None else eps[self.first]
-            field = self.factors[shape.group] @ cp.asarray(spatial_noise)
+            if self.first is None and eps.flags.f_contiguous:
+                # The RNG stores both innovations for each draw contiguously.
+                # Upload them together before slicing to avoid two host copies.
+                noise = cp.asarray(eps)
+                spatial_noise, nugget = noise[:n], noise[n:]
+            else:
+                spatial = eps[:n] if self.first is None else eps[self.first]
+                spatial_noise, nugget = cp.asarray(spatial), cp.asarray(eps[n:])
+            field = self.factors[shape.group] @ spatial_noise
             if self.inverse is not None:
                 field = field[self.inverse]
             # Covariance is f*K + (1-f)*I, including on duplicate coordinates.
             field *= np.sqrt(shape.fraction)
-            field += np.sqrt(1 - shape.fraction) * cp.asarray(eps[n:])
+            field += np.sqrt(1 - shape.fraction) * nugget
             return field.get()
