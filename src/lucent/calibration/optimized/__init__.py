@@ -21,12 +21,12 @@ from .batch import calibrate_batch
 __all__ = ["optimized_session", "adjust_family", "calibrate_batch"]
 
 
-def _compile_library(directory, name, *, vector=False):
+def _compile_library(directory, name, *, vector=False, openmp=True):
     src = Path(__file__).with_name(name + ".c")
     output = directory / (name + ".so")
-    options = ["-mavx2"] if vector else []
+    options = ["-mavx2"] if vector or name == "nngp" else []
     libraries = ["-lmvec", "-lm"] if vector else ["-lm"]
-    subprocess.run(["cc", "-O3", "-fPIC", "-shared", "-fopenmp", "-fno-fast-math",
+    subprocess.run(["cc", "-O3", "-fPIC", "-shared", *(["-fopenmp"] if openmp else []), "-fno-fast-math",
                     "-ffp-contract=off", *options, str(src), *libraries, "-o", str(output)],
                    check=True)
 
@@ -39,7 +39,11 @@ def _function(lib, name, args, result=None):
 
 
 class _Session:
-    def __init__(self, directory, sampler):
+    def __init__(self, directory, sampler, workers=1):
+        self.workers = workers
+        if sampler == "nngp64":
+            from .nngp import load
+            self.nngp = load(directory)
         self.sampler = sampler
         self.geometry = None
         self.geometry_section = None
@@ -68,6 +72,10 @@ class _Session:
         """hypotheses maps distinct positive hypothesis IDs to (ligand, sender label)."""
         with self._prepare(data, receptor, receiver_label, hypotheses, large_pool_blas_threads) as group:
             raw, values, outside, contrasts, backend, fitted, fields = group
+            if self.sampler == "nngp64":
+                from .parallel import run_group
+                return run_group(self, group, list(hypotheses),
+                                 (section, receptor, receiver_label), **settings)
             return two_stage(raw, values, outside, contrasts, list(hypotheses),
                              (section, receptor, receiver_label), backend, fitted, refit,
                              fields.score, round_sampler=fields.rounds, **settings)
@@ -76,7 +84,7 @@ class _Session:
         if self.geometry is not None:
             # Model shapes refer back to the model. Release large bases before GC.
             self.geometry.model._decompositions.clear()
-            for name in ("cpu_sampler", "cuda_sampler"):
+            for name in ("cpu_sampler", "cuda_sampler", "nngp_sampler"):
                 sampler = getattr(self.geometry, name, None)
                 if sampler is not None:
                     sampler.factors.clear()
@@ -88,7 +96,14 @@ class _Session:
             return self.geometry
         self._release_geometry()
         model = LazyGeometryModel(xy, GRID_FRACTIONS, GRID_RANGES)
-        self.geometry = CountGeometry(xy, model)
+        if getattr(self, "sampler", None) == "nngp64":
+            from functools import partial
+            from .nngp import NNGP64, select_pairs
+            geometry = CountGeometry(xy, model, pair_selector=partial(select_pairs, self.nngp, self.workers))
+            geometry.nngp_sampler = NNGP64(model, self.nngp, self.workers)
+            self.geometry = geometry
+        else:
+            self.geometry = CountGeometry(xy, model)
         self.geometry_section = data
         return self.geometry
 
@@ -105,11 +120,20 @@ class _Session:
             raise ValueError("Grouped calibration requires a full pool of at least 9 and positive contrasts")
         raw, values, outside = (first[k] for k in ("raw", "values", "outside"))
         xy = first["coordinates"]
-        backend = CPUBackend(self._receiver_geometry(data, xy), threads=1,
+        geometry = self._receiver_geometry(data, xy)
+        contrasts = np.stack([row["contrast"] for row in rows])
+        with self._state(geometry, values, outside, len(rows), large_pool_blas_threads) as state:
+            backend, fields = state
+            yield raw, values, outside, contrasts, backend, backend.fit(raw), fields
+
+    @contextmanager
+    def _state(self, geometry, values, outside, n_contrasts, large_pool_blas_threads=1):
+        """Private fit and transform buffers for one worker on shared geometry."""
+        backend = CPUBackend(geometry, threads=1,
                              large_pool_blas_threads=large_pool_blas_threads, sampler=self.sampler)
         moments = Moments(self.quad)
         try:
-            high = Prepared(len(raw), self.direct, moments)
+            high = Prepared(geometry.n, self.direct, moments)
             def probability(func, al, ah, bl, bh, rho, order=None):
                 if order is None:
                     return self.grid_prob(func, al, ah, bl, bh, rho)
@@ -118,9 +142,8 @@ class _Session:
             fit = make_fit(self.row_bounds, dict(fits=0, evaluated=0, rechecks=0))
             backend.fit = fit.__get__(backend)
             fields = field_kernel.FieldKernel(self.fields, CPUBackend.project, values, outside,
-                                               small_first=len(rows)==1)
-            contrasts = np.stack([row["contrast"] for row in rows])
-            yield raw, values, outside, contrasts, backend, backend.fit(raw), fields
+                                               small_first=n_contrasts == 1)
+            yield backend, fields
         finally:
             # The instance-bound native fit otherwise keeps its own backend
             # (including the dense spectral cache) alive until cyclic GC.
@@ -140,19 +163,24 @@ def _kernel_directory():
         yield Path(directory)
 
 
-def _compile_kernels(directory):
-    _compile_library(directory, "grid")
-    _compile_library(directory, "bounds")
-    _compile_library(directory, "quadrature", vector=True)
+def _compile_kernels(directory, *, nngp=False):
+    # Keep parallelism at one level for the shared-memory NNGP scheduler.
+    if nngp:
+        _compile_library(directory, "nngp", openmp=False)
+    _compile_library(directory, "grid", openmp=not nngp)
+    _compile_library(directory, "bounds", openmp=not nngp)
+    _compile_library(directory, "quadrature", vector=True, openmp=not nngp)
     field_kernel.build(directory)
 
 
 @contextmanager
-def optimized_session(*, sampler="eigen"):
-    """Create a serial session with its own private native kernels."""
+def optimized_session(*, sampler="eigen", workers=1):
+    """Create a native session. NNGP64 supports shared-memory parallel draws."""
+    if type(workers) is not int or workers < 1 or (sampler != "nngp64" and workers != 1):
+        raise ValueError("Session workers must be positive and >1 requires nngp64")
     with _kernel_directory() as directory:
-        _compile_kernels(directory)
-        session = _Session(directory, sampler)
+        _compile_kernels(directory, nngp=sampler == "nngp64")
+        session = _Session(directory, sampler, workers)
         try:
             yield session
         finally:

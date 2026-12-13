@@ -5,6 +5,14 @@ from scipy.spatial import cKDTree
 from scipy.spatial.distance import cdist
 from threadpoolctl import threadpool_limits
 
+
+def spatial_kernel(xy, scale, multiplier):
+    """Build the exponential correlation matrix in the distance buffer."""
+    kernel = cdist(xy, xy)
+    kernel /= -(scale * multiplier)
+    return np.exp(kernel, out=kernel)
+
+
 class LazyShape:
     def __init__(self,model,multiplier,fraction,group):
         self.model=model;self.range_multiplier=multiplier;self.fraction=fraction;self.group=group
@@ -33,9 +41,10 @@ class LazyGeometryModel:
             self.shapes.extend(LazyShape(self,multiplier,f,group) for f in fractions if f!=0)
     def decompose(self,group):
         if group not in self._decompositions:
-            distance=cdist(self.xy,self.xy)
-            kernel=np.exp(-distance/(self.scale*self.ranges[group-1]));del distance
-            with threadpool_limits(limits=1):values,basis=eigh(kernel,overwrite_a=True)
+            kernel = spatial_kernel(self.xy, self.scale, self.ranges[group-1])
+            # The transpose is the same symmetric matrix in LAPACK layout.
+            with threadpool_limits(limits=1):
+                values, basis = eigh(kernel.T, overwrite_a=True)
             assert values.min()>=-1e-9
             self._decompositions[group]=(values,basis)
         return self._decompositions[group]

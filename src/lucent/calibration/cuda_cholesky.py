@@ -1,6 +1,7 @@
 """Float64 Cholesky sampler for the exponential spatial reference."""
 import numpy as np
-from .cholesky import spatial_kernel, spatial_sites
+from .cholesky import spatial_sites
+from .geometry import spatial_kernel
 
 
 class CudaCholesky:

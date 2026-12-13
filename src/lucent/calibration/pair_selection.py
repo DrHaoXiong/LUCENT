@@ -14,11 +14,62 @@ def _blocks(xy):
         start = end
 
 
+_MAX_CANDIDATES = 1 << 19
+
+
+def _select_candidates(xy, keep, ranks):
+    """Sort the original float64 distances, retaining condensed order for ties."""
+    parts = []
+    offset = 0
+    for distances in _blocks(xy):
+        ids = np.flatnonzero(keep(distances))
+        parts.append((distances[ids], offset + ids))
+        offset += len(distances)
+    distances = np.concatenate([part[0] for part in parts])
+    indices = np.concatenate([part[1] for part in parts])
+    take = np.argsort(distances, kind="stable")[ranks]
+    return indices[take], distances[take]
+
+
+def _uniform_bins(xy, ranks):
+    # A bounding-box diagonal bounds every distance. The bins only locate
+    # ranges of ranks: no rounded distance enters either the sort or the fit.
+    upper = cdist(np.min(xy, axis=0, keepdims=True), np.max(xy, axis=0, keepdims=True))[0, 0]
+    if not 0 < upper < np.inf:
+        return None
+    size = len(xy) * (len(xy)-1) // 2
+    # Aim for 256 pairs per bin, with at most 8 MiB of histogram storage.
+    bins = min(1 << 20, max(1 << 14, size // 256))
+    scale = (bins-1) / upper
+
+    def bucket(distances):
+        return (distances * scale).astype(np.intp)
+
+    counts = np.zeros(bins, dtype=np.int64)
+    for distances in _blocks(xy):
+        counts += np.bincount(bucket(distances), minlength=bins)
+    ends = counts.cumsum()
+    targets = np.searchsorted(ends, ranks, side="right")
+    wanted = np.zeros(bins, dtype=bool)
+    wanted[targets] = True
+    if counts[wanted].sum() > _MAX_CANDIDATES:
+        return None
+    # Remove precisely the number of earlier pairs in discarded bins.
+    counts[wanted] = 0
+    local = ranks - counts.cumsum()[targets]
+    return _select_candidates(xy, lambda d: wanted[bucket(d)], local)
+
+
 def ranked_pairs(xy, ranks):
     """Return condensed indices and distances at requested stable-sort ranks."""
+    ranks = np.asarray(ranks, dtype=np.int64)
+    result = _uniform_bins(xy, ranks)
+    if result is not None:
+        return result
+    # Large, highly clustered or tied candidate sets require finer prefixes.
     # Identify occupied prefixes containing requested ranks. A compact histogram
     # refines only those prefixes; even a grid containing millions of ties fits.
-    local = np.asarray(ranks, dtype=np.int64).copy()
+    local = ranks.copy()
     prefix = np.zeros(len(local), dtype=np.uint64)
     tables = []
 
@@ -58,23 +109,23 @@ def ranked_pairs(xy, ranks):
         sizes = hist[slots]
         lookup = np.zeros(len(hist), dtype=np.int32)
         lookup[slots] = np.arange(1,len(selected)+1)
-        if sizes.sum() <= 524288 or shift == 0:
+        if sizes.sum() <= _MAX_CANDIDATES or shift == 0:
             break
         tables.append((shift,width,lookup))
+    if shift:
+        def keep(distances):
+            return lookup[bucket(distances.view(np.uint64), shift, width)] != 0
+        return _select_candidates(xy, keep, (sizes.cumsum()-sizes)[groups] + local)
+
+    # All bits are known. Resolve within-value ranks in bounded chunks.
     indices = np.empty(len(ranks), dtype=np.int64)
-    if shift == 0:
-        # All bits are known. Resolve within-value ranks in bounded chunks.
-        seen = np.zeros(len(selected),dtype=np.int64)
-    else:
-        parts = []
+    seen = np.zeros(len(selected),dtype=np.int64)
     offset = 0
     for dist in _blocks(xy):
-        key = dist.view(np.uint64) >> shift
+        key = dist.view(np.uint64)
         mask = lookup[bucket(dist.view(np.uint64), shift, width)] != 0
         ids = np.flatnonzero(mask)
-        if shift:
-            parts.append((dist[ids], ids + offset))
-        elif len(ids):
+        if len(ids):
             order = np.argsort(key[ids], kind='stable')
             ids = ids[order]
             sorted_keys = key[ids]
@@ -85,10 +136,4 @@ def ranked_pairs(xy, ranks):
             indices[take] = offset + ids[begin[groups[take]] + idx[take]]
             seen += counts
         offset += len(dist)
-    if not shift:
-        return indices, prefix.view(np.float64)
-    distances = np.concatenate([part[0] for part in parts])
-    ids = np.concatenate([part[1] for part in parts])
-    order = np.argsort(distances, kind='stable')
-    take = order[(sizes.cumsum()-sizes)[groups] + local]
-    return ids[take], distances[take]
+    return indices, prefix.view(np.float64)

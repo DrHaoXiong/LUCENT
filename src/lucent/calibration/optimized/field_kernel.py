@@ -143,9 +143,17 @@ class FieldKernel:
             # IID fields bypass BLAS; changing their batch width reproduces the
             # same columns. Preserve full-budget tie diagnostics for R <= 64.
             short_first = self.small_first or (refit["shape"] == 0 and r > 64)
+            # A grouped Cholesky run can have only one contrast left after
+            # earlier retirements. With k=0 its first exceedance settles the
+            # event. Probe a prefix, then finish the same 64-draw block if
+            # necessary. Preserve the original small-budget and eigen paths.
+            probe = (not short_first and r > 64 and len(active) == 1
+                     and k[active[0]] == 0 and getattr(backend, "split_innovations", False))
             while len(active):
                 size = 64
-                if short_first and len(active)==1 and k[active[0]]==0 and done<56:
+                if probe and done < 64:
+                    size = 16 if done == 0 else 48
+                elif short_first and len(active)==1 and k[active[0]]==0 and done<56:
                     size = 8 if done==0 else (16 if done==8 else 32)
                 size = min(size,r-done)
                 eps = innovations(backend, refit, rng, len(raw), size)

@@ -35,12 +35,16 @@ def main(argv=None):
     batch.add_argument('--config', required=True, type=Path, help='Positive hypotheses and budgets JSON')
     batch.add_argument('--output', required=True, type=Path)
     for command in (test, batch):
-        command.add_argument('--sampler', choices=('eigen', 'cpu-cholesky', 'cuda-cholesky'), default='eigen',
+        samplers = ('eigen', 'cpu-cholesky', 'cuda-cholesky')
+        if command is batch:
+            samplers += ('nngp64',)
+        command.add_argument('--sampler', choices=samplers, default='eigen',
                              help='Gaussian field sampler (default: eigen on CPU)')
-    batch.add_argument('--workers', type=int, default=1, help='Outer worker processes')
+    batch.add_argument('--checkpoint-dir', type=Path, help='Resume validated NNGP64 blocks in this directory')
+    batch.add_argument('--workers', type=int, default=1, help='Worker processes, or shared-memory threads for nngp64')
     batch.add_argument('--large-pool-blas-threads', type=int, default=1,
                        help='BLAS threads per worker for large-pool projection and CPU Cholesky factorization (above 768 points)')
-    batch.add_argument('--block-size', type=int, default=128, help='Deep outer draws per block')
+    batch.add_argument('--block-size', type=int, default=128, help='Outer draws per block (upper bound for nngp64)')
     mapping = commands.add_parser('map', help='Construct a channel provenance ledger')
     for name in ('variants', 'genes', 'catalogue', 'output'):
         mapping.add_argument('--'+name, required=True, type=Path)
@@ -92,15 +96,19 @@ def main(argv=None):
                 if h['id'] in hypotheses:
                     raise ValueError(f"duplicate hypothesis ID {h['id']}")
                 hypotheses[h['id']] = (h['ligand'], h['sender_label'])
-            if set(cfg) - {'shallow', 'deep', 'target', 'cutoff'}:
+            allowed = {'shallow', 'deep', 'target', 'cutoff'}
+            if args.sampler == 'nngp64':
+                allowed.update(('ultra', 'ultra_cutoff'))
+            if set(cfg) - allowed:
                 raise ValueError('unknown batch calibration settings')
             with args.input.open('rb') as handle:
                 input_sha = hashlib.file_digest(handle, 'sha256').hexdigest()
             rows = calibrate_batch(args.input, section, groups, workers=args.workers,
                                    large_pool_blas_threads=args.large_pool_blas_threads,
-                                   block_size=args.block_size, sampler=args.sampler, **cfg)
-            records = [dict(row, shallow=asdict(row['shallow']),
-                            deep=asdict(row['deep']) if row['deep'] else None) for row in rows]
+                                   block_size=args.block_size, sampler=args.sampler,
+                                   checkpoint_dir=args.checkpoint_dir, **cfg)
+            records = [{k: asdict(v) if k in ('shallow', 'deep', 'ultra') and v is not None else v
+                        for k, v in row.items()} for row in rows]
             write_json(args.output, dict(section=section, rows=records, workers=args.workers,
                        large_pool_blas_threads=args.large_pool_blas_threads, block_size=args.block_size,
                        software_version=__version__, input_sha256=input_sha, sampler=args.sampler,

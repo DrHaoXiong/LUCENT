@@ -72,7 +72,7 @@ def _rng(seed: int, *identity: Any) -> np.random.Generator:
 def innovations(backend, fit, rng, n, draws):
     """Keep both independent noise vectors of a Cholesky draw together across batches."""
     split = getattr(backend, "split_innovations", False) and fit["shape"] != 0
-    return rng.normal(size=(draws, 2 * n if split else n)).T
+    return rng.standard_normal(size=(draws, 2 * n if split else n)).T
 
 
 def _score(c: Array, y: Array) -> Array:

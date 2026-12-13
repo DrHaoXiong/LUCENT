@@ -4,6 +4,8 @@
 
 LUCENT connects trait-associated loci to ligand–receptor channels and ordered tissue interfaces. It preserves genetic provenance, measures centered spatial coordination, and calibrates association evidence with a fitted count-and-spatial reference.
 
+For large receiver pools, see [parallel NNGP64 sampling](#optional-parallel-nngp64-sampling-for-large-pools) and the [100,000-location benchmark](#scaling-check-with-100000-receiver-locations).
+
 ## Install
 
 Python 3.11 or later:
@@ -98,6 +100,16 @@ factorization and projection for this sampler. The Cholesky and eigen
 samplers target the same covariance but produce different draws for a given
 seed. Use the default `eigen` to replay results obtained with that sampler.
 
+CPU Cholesky uses a triangular matrix–vector product for a single field and
+a triangular matrix–matrix product for a batch. When a single active
+contrast had zero exceedances in the observed inner simulation, the first
+exceedance in a refitted simulation settles that outer draw. The grouped
+sampler can stop the inner batch there. Each outer draw and its inner
+simulation have separate random streams. Shortening the inner batch
+leaves the next draw's seed unchanged. BLAS kernels can differ in their last
+floating-point bits, so record the code revision, sampler and thread settings
+when replaying an analysis.
+
 With a CUDA 12 runtime, cuBLAS, cuSOLVER and an NVIDIA GPU, install
 `pip install '.[cuda12]'` and append `--sampler cuda-cholesky` to a
 `lucent test` or `lucent batch` command. Start with `--workers 1` for a
@@ -163,3 +175,76 @@ OMP_THREAD_LIMIT=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 \
 In a multiprocess batch the native kernels are compiled once and loaded by each worker. With more receiver groups than workers, the earlier groups run both stages on the worker holding their geometry. For the final groups (up to one group per worker), the worker runs screening and the first deep block, and the coordinator distributes the remaining deep draws in blocks. Stopping decisions use draw order. A larger block amortizes dispatch overhead but can compute more unused draws near a stopping boundary.
 
 Each worker loads the section and keeps its current receiver group in memory. Choose the worker count for the available memory and physical cores. The example limits OpenMP integration to one thread per worker. Pools above 768 points use the requested BLAS projection budget. For a few concurrent large pools, benchmark a larger BLAS budget within the available cores. The batch defaults are one worker and one projection thread. The single-group Python interface also accepts `large_pool_blas_threads` and retains its default of eight for large pools.
+
+For CPU Cholesky, add `--sampler cpu-cholesky` to the batch command above.
+The relevant size is the number of sites in a receiver pool. A dense
+float64 factor for 20,000 distinct sites occupies about 3 GiB per spatial
+range per worker, plus workspace. The sampler caches up to five ranges on
+the standard grid. Allow for these copies when increasing the worker count.
+The initial dense factorization still takes cubic time in the number of
+distinct sites. Geometry preparation scans pairwise distances in blocks and
+uses the original float64 distances and stable tie order to select pairs.
+
+## Optional parallel NNGP64 sampling for large pools
+
+Use `--sampler nngp64` with `lucent batch` on Linux x86-64 with AVX2
+(including WSL2). This opt-in approximation changes how correlated latent
+fields are drawn. Eigen remains the default. The single-hypothesis
+`lucent test` and Tier 2 interfaces retain their existing samplers.
+
+```bash
+OMP_THREAD_LIMIT=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 \
+  lucent batch --input section.npz --config hypotheses.json --output rows.json \
+    --sampler nngp64 --workers 8 --checkpoint-dir run-checkpoints
+```
+
+The Python entry points are `calibrate_batch(..., sampler="nngp64", workers=8)`
+and `optimized_session(sampler="nngp64", workers=8)` in
+`lucent.calibration.optimized`. The batch path uses shared-memory threads.
+Keep the batch BLAS setting at one. Start with a few physical cores and
+measure on your data. Each active worker needs its own innovation and
+rank buffers. Setup, warm sampling and complete workflow time can differ
+substantially.
+
+The same batch JSON works with all samplers for two-stage calibration.
+For a three-stage NNGP64 run, the following settings can be added alongside
+`section` and `hypotheses`. Specify `cutoff` explicitly for this protocol.
+The two-stage API default is 0.02.
+
+```json
+{
+  "shallow": [999, 1999],
+  "deep": [39999, 19999],
+  "ultra": [249999, 99999],
+  "target": 20,
+  "cutoff": 0.005,
+  "ultra_cutoff": 0.0001
+}
+```
+
+See [NNGP64 implementation, reporting and restart guidance](docs/nngp64.md).
+
+### Scaling check with 100,000 receiver locations
+
+A single technical query completed all three stages above in **4 h 53 min**
+with **4.64 GiB peak process RSS** on an Intel Core i9-10980XE using 16 CPU
+threads under WSL2. The run generated 5,257,468 spatial fields and performed
+60,942 outer refits. The fitted spatial fraction was 0.90.
+
+| Stage | Outer draws | Spatial fields generated | Stage time |
+| --- | ---: | ---: | ---: |
+| Screen | 1,999 | 34,047 | 1 min 51 s |
+| Deep | 19,999 | 455,749 | 28 min 10 s |
+| Ultra | 99,999 | 4,767,672 | 4 h 22 min 30 s |
+
+The benchmark pooled 50,000 distinct receiver locations from each of two
+SEA-AD MTG MERFISH sections. All 126,493 cells contributed to pooled ranks.
+Directed eight-neighbor graphs were built separately within each section,
+with no cross-section edges. The SOX6 and RBFOX3 measurements served as a
+computational probe. The pooled result has no cell-type-specific interpretation.
+
+The cold run used a monotonic timer from script startup through result writing,
+including input loading, native compilation, geometry preparation and checkpoint
+writes. Data preparation and graph construction preceded timing. This is one
+query on one machine. Whole-family runtime depends on receiver groups, spatial
+fits and how many hypotheses advance. Ultra accounted for about 90% of this run.

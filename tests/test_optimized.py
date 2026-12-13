@@ -140,7 +140,15 @@ class OptimizedReplay(unittest.TestCase):
             np.savez(path, **vars(data))
             settings = dict(shallow=(7,5), deep=(7,5), target=1, cutoff=1.)
             serial = calibrate_batch(path, "section", groups, **settings)
-            parallel = calibrate_batch(path, "section", groups, workers=2, **settings)
+            with patch.dict("os.environ", {"LUCENT_TASK_TRACE_DIR": tmp}):
+                parallel = calibrate_batch(path, "section", groups, workers=2, **settings)
+            trace, = Path(tmp).glob("batch-*")
+            run = json.loads((trace/"run.json").read_text())
+            events = [json.loads(line) for file in trace.glob("*.jsonl")
+                      for line in file.read_text().splitlines()]
+            self.assertEqual({tuple(e["group"]) for e in events}, set(groups))
+            self.assertTrue(all(e["ok"] and run["start_ns"] <= e["start_ns"] <= e["end_ns"]
+                                <= run["end_ns"] for e in events))
             cpu = calibrate_batch(path, "section", groups, sampler="cpu-cholesky", **settings)
             cpu_parallel = calibrate_batch(path, "section", groups, workers=2,
                                            sampler="cpu-cholesky", **settings)

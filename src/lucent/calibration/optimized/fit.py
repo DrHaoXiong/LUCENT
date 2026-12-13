@@ -105,12 +105,17 @@ def make_fit(bounds,counters,tighten=False):
         n=len(values)
         if n<2: raise ValueError("RESPONSE_CONSTANT")
         cumulative=np.r_[0.,np.cumsum(counts)/len(raw)]
-        l,r=labels[self.geom.pairs[:,0]],labels[self.geom.pairs[:,1]]
-        first,w=grouped_pair_indices(self.distance_ids,l,r,n)
-        left,right=l[first],r[first]
+        fixed = self.geom.distinct_pair_layout
+        if fixed is None:
+            l, r = labels[self.geom.pairs[:, 0]], labels[self.geom.pairs[:, 1]]
+            first, w = grouped_pair_indices(self.distance_ids, l, r, n)
+            left, right = l[first], r[first]
+            rho = np.ascontiguousarray(self.geom.rho[:, first])
+        else:
+            i, j, w, rho = fixed
+            left, right = labels[i], labels[j]
         args=[cumulative[left][None,:],cumulative[left+1][None,:],
               cumulative[right][None,:],cumulative[right+1][None,:]]
-        rho=np.ascontiguousarray(self.geom.rho[:,first])
         lo=np.empty(len(rho));hi=np.empty_like(lo)
         if tighten:
             half=.25*np.diff(cumulative)
@@ -162,7 +167,7 @@ def make_fit(bounds,counters,tighten=False):
             shape=self.geom.model.shapes[chosen]
             result=dict(shape=chosen,fraction=shape.fraction,range_multiplier=shape.range_multiplier,
                         values=values,counts=counts,cumulative=cumulative,log_likelihood=float(ll[chosen]),
-                        pair_count=len(l),quadrature_order=0,quadrature_loglik_drift=float(drift.max()))
+                        pair_count=len(self.geom.pairs),quadrature_order=0,quadrature_loglik_drift=float(drift.max()))
         self.fit_seconds+=time.perf_counter()-start
         return result
     return fit

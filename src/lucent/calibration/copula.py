@@ -3,7 +3,7 @@
 No generator setting, detection probability, histogram or true covariance input.
 The fitted marginal and spatial shape are plug-in estimates, not an exact test.
 """
-from functools import lru_cache
+from functools import cached_property, lru_cache
 import hashlib
 
 import numpy as np
@@ -72,7 +72,7 @@ def rectangle_reference(al, ah, bl, bh, rho):
     return value
 
 class CountGeometry:
-    def __init__(self, coordinates, gaussian_model):
+    def __init__(self, coordinates, gaussian_model, *, pair_selector=None):
         self.coordinates = np.asarray(coordinates, float)
         self.model = gaussian_model
         self.n = len(coordinates)
@@ -90,7 +90,7 @@ class CountGeometry:
                 selected_distances = distance[chosen]
             else:
                 from .pair_selection import ranked_pairs
-                chosen, selected_distances = ranked_pairs(self.coordinates, ranks)
+                chosen, selected_distances = (pair_selector or ranked_pairs)(self.coordinates, ranks)
         rows = np.arange(self.n, dtype=np.int64)
         offsets = rows * (2*self.n - rows - 1) // 2
         i = np.searchsorted(offsets, chosen, side="right") - 1
@@ -100,6 +100,19 @@ class CountGeometry:
                              s.fraction*np.exp(-self.distance/(gaussian_model.scale*s.range_multiplier))
                              for s in gaussian_model.shapes])
         assert len({tuple(x) for x in self.pairs}) == len(chosen)
+
+    @cached_property
+    def distinct_pair_layout(self):
+        """Fixed likelihood order for refits when every distance is unique."""
+        # The grouped key sorts by distance first. With no ties, changing the
+        # simulated count labels can neither reorder nor merge any two pairs.
+        order = np.argsort(self.distance, kind="stable")
+        ordered = self.distance[order]
+        if not np.all(ordered[:-1] < ordered[1:]):
+            return None
+        i, j = self.pairs[order].T
+        weights = np.ones(len(order), dtype=np.int64)
+        return i, j, weights, np.ascontiguousarray(self.rho[:, order])
 
     def fit(self, response):
         y = np.asarray(response, float)
@@ -130,5 +143,3 @@ class CountGeometry:
                 'values': values, 'cumulative': cumulative, 'counts': counts,
                 'log_likelihood': float(likelihood[chosen]), 'pair_count': len(self.pairs),
                 'quadrature_order': order_used, 'quadrature_loglik_drift': float(drift.max())}
-
-
