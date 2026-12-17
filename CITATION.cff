@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: >-
   If you use LUCENT, please cite the software using the metadata below.
-  A preprint or article citation will be added when available.
+  For the archived data and software, cite https://doi.org/10.5281/zenodo.25295626.
 title: "LUCENT: Locus-traceable and Uncertainty-calibrated Cell–cell communication Evidence in Native Tissue"
 type: software
 authors:
@@ -9,5 +9,11 @@ authors:
 version: 0.1.0
 license: MIT
 repository-code: https://github.com/DrHaoXiong/LUCENT
-# Replace the collective authors and add preferred-citation when the author list
-# and the preprint or final article citation are available.
+references:
+  - type: data
+    title: 'LUCENT — Data and software for "Tracing genetic risk loci to spatially resolved ligand–receptor hypotheses"'
+    authors:
+      - family-names: Xiong
+        given-names: Hao
+    year: 2026
+    doi: "10.5281/zenodo.25295626"

@@ -1,5 +1,7 @@
 # LUCENT
 
+[![Zenodo DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25295626.svg)](https://doi.org/10.5281/zenodo.25295626)
+
 **Locus-traceable and Uncertainty-calibrated Cell–cell communication Evidence in Native Tissue**
 
 LUCENT connects trait-associated loci to ligand–receptor channels and ordered tissue interfaces. It preserves genetic provenance, measures centered spatial coordination, and calibrates association evidence with a fitted count-and-spatial reference.
@@ -76,9 +78,13 @@ The coordination score subtracts the product of edge-weighted marginal means fro
 
 Paper-specific benchmarks, figure scripts and research datasets belong to the accompanying reproducibility archive. This repository contains the reusable analysis software.
 
+## Reproducibility and archived data
+
+The [Zenodo archive](https://doi.org/10.5281/zenodo.25295626) contains [the archived software](https://github.com/DrHaoXiong/LUCENT/tree/19e08290875b11835d73b787f1befdbaa44c0310), selected GWAS and spatial inputs, the CAD tutorial and supplementary results. To restore split archives, download their numbered parts with `restore_archives.py` and `SHA256SUMS.txt` and run `python restore_archives.py` (Python 3.11 or later). See the archived README for source terms and verification instructions.
+
 ## Citation
 
-The LUCENT manuscript is in preparation. A link and full citation for the preprint or published article will be added here when available. `CITATION.cff` currently uses a collective project name until the author list is available.
+For the archived data and software, cite Xiong, H. (2026). LUCENT — Data and software for "Tracing genetic risk loci to spatially resolved ligand–receptor hypotheses". Zenodo. https://doi.org/10.5281/zenodo.25295626
 
 ## License
 
