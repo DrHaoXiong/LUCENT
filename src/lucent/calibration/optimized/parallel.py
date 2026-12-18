@@ -14,7 +14,7 @@ from .. import refit
 from .checkpoint import Checkpoint
 from .core import seed
 from .sequential import sample
-from .nngp import ORDER_SEED, NEIGHBORS
+from .nngp import ORDER_SEED, NEIGHBORS, _factor_worker
 
 log = logging.getLogger(__name__)
 
@@ -184,6 +184,7 @@ def run_group(
 
     def init():
         state.backend, state.fields = slots.get_nowait()
+        _factor_worker.pool = pool
 
     def work():
         return (

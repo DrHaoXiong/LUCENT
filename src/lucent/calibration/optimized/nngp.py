@@ -1,14 +1,15 @@
 """Ordered nearest-neighbor Gaussian sampler. Factors are shared across threads."""
 
 import ctypes as ct
-from concurrent.futures import ThreadPoolExecutor
-from threading import Lock
+from concurrent.futures import Future, ThreadPoolExecutor
+from threading import Lock, local
 import numpy as np
 from scipy.spatial import cKDTree
 
 from ..cholesky import spatial_sites
 from ..pair_selection import ranked_pairs
 
+_factor_worker = local()
 ORDER_SEED = 7171
 NEIGHBORS = 64
 
@@ -149,6 +150,37 @@ def _local_order(lib, xy, ids):
     return order
 
 
+class _FactorWork:
+    """Callers waiting for one range can take disjoint rows of its factor."""
+
+    def __init__(self, compute, n, workers):
+        self.compute = compute
+        self.remaining = min(4 * workers, max(1, n // 64)) if workers > 1 else 1
+        self.parts = iter(range(self.remaining))
+        self.n, self.count = n, self.remaining
+        self.lock = Lock()
+        self.done = Future()
+
+    def help(self):
+        while True:
+            with self.lock:
+                part = next(self.parts, None)
+                if part is None or self.done.done():
+                    break
+            try:
+                self.compute(part * self.n // self.count, (part + 1) * self.n // self.count)
+            except BaseException as exc:
+                with self.lock:
+                    if not self.done.done():
+                        self.done.set_exception(exc)
+                raise
+            with self.lock:
+                self.remaining -= 1
+                if not self.remaining:
+                    self.done.set_result(None)
+        self.done.result()
+
+
 class NNGP64:
     """Cache per-range conditional means and deviations for one receiver pool."""
 
@@ -175,40 +207,64 @@ class NNGP64:
         self.restore = np.argsort(self.order)
         self.factors = {}
         self.lock = Lock()
+        self._pending = {}
+
+    def _factor_work(self, shape):
+        h = self.model.scale * shape.range_multiplier
+        if not np.isfinite(h) or h <= 0:
+            raise ValueError("invalid spatial range")
+        n, m = self.ids.shape
+        b = np.zeros((n, m))
+        sd = np.empty(n)
+
+        def factor(lo, hi):
+            err = self.lib.factor(
+                lo, hi, m, h, ptr(self.xy), ptr(self.ids), ptr(b), ptr(sd)
+            )
+            if err:
+                raise ArithmeticError(f"NNGP64 conditional factor failed at row {err}")
+
+        workers = min(16, self.workers) if n >= 1024 else 1
+        return _FactorWork(factor, n, workers), b, sd, workers
 
     def prepare(self, shape, *, parallel=False):
-        if shape.group == 0 or shape.group in self.factors:
+        group = shape.group
+        if group == 0 or group in self.factors:
             return
         with self.lock:
-            if shape.group in self.factors:
+            if group in self.factors:
                 return
-            h = self.model.scale * shape.range_multiplier
-            if not np.isfinite(h) or h <= 0:
-                raise ValueError("invalid spatial range")
-            n, m = self.ids.shape
-            b = np.zeros((n, m))
-            sd = np.empty(n)
+            owner = group not in self._pending
+            if owner:
+                self._pending[group] = self._factor_work(shape)
+            work, b, sd, workers = self._pending[group]
 
-            def factor(pair):
-                lo, hi = pair
-                err = self.lib.factor(
-                    int(lo), int(hi), m, h, ptr(self.xy), ptr(self.ids), ptr(b), ptr(sd)
-                )
-                if err:
-                    raise ArithmeticError(
-                        f"NNGP64 conditional factor failed at row {err}"
-                    )
-
-            if parallel and self.workers > 1 and n >= 1024:
-                w = min(16, self.workers)
-                limits = np.linspace(0, n, w + 1, dtype=int)
-                with ThreadPoolExecutor(w) as pool:
-                    list(pool.map(factor, zip(limits, limits[1:])))
+        try:
+            # Only explicit prewarming may create a pool. During an outer
+            # refit, each caller can finish the job even if nobody joins.
+            if parallel and owner and workers > 1:
+                with ThreadPoolExecutor(workers) as pool:
+                    jobs = [pool.submit(work.help) for _ in range(workers)]
+                    for job in jobs:
+                        job.result()
             else:
-                factor((0, n))
-            if not np.isfinite(b).all() or not np.all(sd > 0):
-                raise ArithmeticError("Invalid NNGP64 conditional moments")
-            self.factors[shape.group] = (b, sd)
+                pool = getattr(_factor_worker, "pool", None)
+                if owner and pool is not None and len(sd) >= 8192:
+                    # Spare slots may join, but queued helpers are never
+                    # required for completion when all workers are busy.
+                    for _ in range(workers - 1):
+                        pool.submit(work.help)
+                work.help()
+            with self.lock:
+                if group not in self.factors:
+                    if not np.isfinite(b).all() or not np.all(sd > 0):
+                        raise ArithmeticError("Invalid NNGP64 conditional moments")
+                    self.factors[group] = (b, sd)
+        finally:
+            with self.lock:
+                current = self._pending.get(group)
+                if current is not None and current[0] is work:
+                    del self._pending[group]
 
     def project(self, shape, eps, *, workspace=None, _packed=False):
         """Return projected fields, or private work and code storage for tiled scoring."""

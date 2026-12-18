@@ -143,6 +143,52 @@ class TestNNGP64(unittest.TestCase):
         )
         cls.lib = cls.session.nngp
 
+    def test_factor_callers_share_rows_and_retry_after_failure(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier, Lock, get_ident
+        from types import SimpleNamespace
+
+        n = 1089
+        model = LazyGeometryModel(np.random.default_rng(101).normal(size=(n, 2)),
+                                  [0.75], [1.5])
+        s = NNGP64(model, self.lib, 4)
+        shape = model.shapes[1]
+        s.prepare(shape)
+        expected = s.factors.pop(shape.group)
+        gate = Barrier(4, timeout=10)
+        lock = Lock()
+        visits = np.zeros(n, dtype=int)
+        callers = set()
+
+        def instrument(lo, hi, *args):
+            with lock:
+                first = get_ident() not in callers
+                callers.add(get_ident())
+                visits[lo:hi] += 1
+            if first:
+                gate.wait()
+            return self.lib.factor(lo, hi, *args)
+
+        s.lib = SimpleNamespace(factor=instrument)
+        with ThreadPoolExecutor(4) as pool:
+            jobs = [pool.submit(s.prepare, shape) for _ in range(4)]
+            for job in jobs:
+                job.result(timeout=15)
+        np.testing.assert_array_equal(visits, np.ones(n))
+        self.assertFalse(s._pending)
+        for x, y in zip(expected, s.factors.pop(shape.group), strict=True):
+            self.assertEqual(x.tobytes(), y.tobytes())
+
+        s.lib = SimpleNamespace(factor=lambda *args: 17)
+        with self.assertRaisesRegex(ArithmeticError, "row 17"):
+            s.prepare(shape)
+        self.assertFalse(s._pending)
+        self.assertNotIn(shape.group, s.factors)
+        s.lib = self.lib
+        s.prepare(shape, parallel=True)
+        for x, y in zip(expected, s.factors[shape.group], strict=True):
+            self.assertEqual(x.tobytes(), y.tobytes())
+
     def test_predecessors_including_distance_ties(self):
         xy = np.indices((18, 17)).reshape(2, -1).T.astype(float)
         xy = np.random.default_rng(815).permutation(xy)

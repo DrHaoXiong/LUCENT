@@ -76,7 +76,7 @@ enum { MAX_RECEIVERS = 1024, MAX_LEVELS = 64, MAX_CUTS = 16 };
 /* Quantize only to locate a safe interval. Mark every bucket touching a
    guard for the exact search, including ties, rounded cutoffs and NaNs.
    The same monotone map is used for both the guards and the samples. */
-enum { TABLE_SIZE = 2048, LANES = 8, SEARCH = 255 };
+enum { TABLE_SIZE = 16384, LANES = 8, SEARCH = 255 };
 /* The large-pool lookup stores one byte per level. Leave the small AVX2
    buffers unchanged and reserve SEARCH for the exact guard fallback. */
 enum { LARGE_LEVELS = 128 };

@@ -19,25 +19,30 @@ int factor(int begin,int end,int m,double h,const double *xy,const int32_t *pare
         const int32_t *p=parents+(size_t)i*m;
         double *b=weights+(size_t)i*m;
         double v=1.;
-        for(int j=0;j<s;++j){
+        for(int j=0;j<s;++j)
             if(p[j]<0 || p[j]>=i){ error=i+1;goto end; }
-            double *l=L+j*m, r=kernel(xy,i,p[j],h);
-            for(int k=0;k<j;++k) {
-                double z=kernel(xy,p[j],p[k],h);
-                double *lk=L+k*m;
-                for(int d=0;d<k;++d)z-=l[d]*lk[d];
-                l[k]=z/lk[k];r-=l[k]*t[k];
+        // Store each Cholesky column contiguously. Independent entries can
+        // be vectorized; each entry still subtracts terms in ascending order.
+        for(int j=0;j<s;++j){
+            double *col=L+j*m, r=kernel(xy,i,p[j],h);
+            col[j]=1.;
+            for(int a=j+1;a<s;++a)col[a]=kernel(xy,p[a],p[j],h);
+            for(int k=0;k<j;++k){
+                const double *prev=L+k*m;
+                double z=prev[j];
+                for(int a=j;a<s;++a)col[a]-=prev[a]*z;
+                r-=z*t[k];
             }
-            double diag=1.;
-            for(int d=0;d<j;++d)diag-=l[d]*l[d];
-            if(!(diag>0.)){error=i+1;goto end;}
-            l[j]=sqrt(diag);t[j]=r/l[j];v-=t[j]*t[j];
+            if(!(col[j]>0.)){error=i+1;goto end;}
+            col[j]=sqrt(col[j]);
+            for(int a=j+1;a<s;++a)col[a]/=col[j];
+            t[j]=r/col[j];v-=t[j]*t[j];
         }
         if(!(v>0.)||!isfinite(v)){error=i+1;goto end;}
         sd[i]=sqrt(v);
         for(int j=s-1;j>=0;--j){
             double r=t[j];
-            for(int k=j+1;k<s;++k)r-=L[k*m+j]*b[k];
+            for(int k=j+1;k<s;++k)r-=L[j*m+k]*b[k];
             b[j]=r/L[j*m+j];
         }
     }
