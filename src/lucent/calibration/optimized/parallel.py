@@ -198,12 +198,20 @@ def run_group(
         before = work()
         start = perf_counter()
         y = refit.positive_ecdf(raw[:, None], values, outside)
-        # Each contrast owns a separate RNG and checkpoint. When there are
-        # enough independent streams, give one whole stream to each worker.
-        # Never submit additional batches from inside a worker.
-        by_contrast = workers > 1 and len(indices) >= min(workers, 4)
+        # Reserve one producer per stream and leave the other slots to
+        # consume batches. There are no other jobs in this pool at this point.
+        streams = len(indices)
+        share = (2 <= streams <= 3 and workers >= 3 * streams
+                 and len(raw) >= 8192 and fit["shape"] != 0 and r > 64)
+        by_contrast = share or (workers > 1 and streams >= min(workers, 4))
 
-        def observed(i):
+        def observed(item):
+            slot, i = item
+            if share:
+                per_stream, extra = divmod(workers - streams, streams)
+                limit = per_stream + (slot < extra)
+            else:
+                limit = workers
             contrast = coeff[i]
             score = float(refit._score(contrast, y)[0])
             if score <= 1.0e-12:
@@ -231,10 +239,10 @@ def run_group(
                     fields.draw(backend, fit, rng, len(raw), min(64, end - t))
                     for t in range(done, end, 64)
                 )
-                if by_contrast:
+                if by_contrast and not share:
                     total += sum(map(count, stream))
                 else:
-                    total += sum(_ordered(pool, count, stream, workers))
+                    total += sum(_ordered(pool, count, stream, limit))
                 done = end
                 checkpoint.save(
                     obs_name, done=done, hits=total, rng=rng.bit_generator.state
@@ -244,8 +252,8 @@ def run_group(
             return total, score, prefix
 
         records = (
-            _ordered(pool, observed, indices, workers) if by_contrast
-            else map(observed, indices)
+            _ordered(pool, observed, enumerate(indices), workers) if by_contrast
+            else map(observed, enumerate(indices))
         )
         cutoffs, observed_scores, observed_prefixes = map(list, zip(*records))
         observed_s = perf_counter() - start

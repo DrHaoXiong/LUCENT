@@ -32,8 +32,10 @@ def load(directory):
         function.restype = None
     lib.sparse_scores.argtypes = [i]*5+[long]*2+[p]*11
     lib.sparse_scores.restype = i
-    lib.spatial_scores.argtypes = [i, i, p, p, p, ctypes.c_double, ctypes.c_double, i, i] + [p]*8
-    lib.spatial_scores.restype = i
+    lib.spatial_score_rows.argtypes = (
+        [i, i, p, p, p, ctypes.c_double, ctypes.c_double, i, i] + [p]*6 + [i] + [p]*5
+    )
+    lib.spatial_score_rows.restype = i
     get = ctypes.pythonapi.PyCapsule_GetPointer
     get.argtypes = [ctypes.py_object, ctypes.c_char_p]
     get.restype = p
@@ -174,32 +176,54 @@ class FieldKernel:
         if self.noise_pool is not None and eps.shape == (2*n, 64):
             self.noise_pool.put(eps)
 
-    def _single(self, backend, fit, eps, contrast):
-        # The fast path only consumes immediate single-contrast scores.
-        # Keep the full projection for duplicate sites and partial lanes.
+    def _packed_scores(self, backend, fit, eps, contrast, plan):
+        # Borrow scratch only for immediate scores. Keep the original projection
+        # for repeated sites, partial lanes and unsupported count distributions.
         w = eps.shape[1]
-        if (self.buffers is not None and fit["shape"] != 0 and w in (8, 16, 32, 48, 64)
-                and backend.nngp.inverse is None
-                and eps.dtype == np.float64 and eps.flags.f_contiguous and eps.flags.aligned):
-            self._prepare(fit)
-            sampler = backend.nngp
-            n = sampler.model.n
+        if (self.buffers is None or fit["shape"] == 0 or w not in (8, 16, 32, 48, 64)
+                or backend.nngp.inverse is not None or eps.dtype != np.float64
+                or not eps.flags.f_contiguous or not eps.flags.aligned):
+            return None
+        self._prepare(fit)
+        if not self._can_tile:
+            return None
+        sampler = backend.nngp
+        n = sampler.model.n
+        if plan is None:
             c = np.ascontiguousarray(contrast, dtype=np.float64)
             if c.shape != (n,):
                 raise ValueError("Contrast does not match receiver field")
-            if self._can_tile:
-                shape = sampler.model.shapes[fit["shape"]]
-                work, codes = sampler.project(shape, eps, workspace=self.buffers, _packed=True)
-                out = np.empty(w)
-                if self.lib.spatial_scores(
-                        n, w, _pointer(sampler.restore), _pointer(work), _pointer(eps),
-                        np.sqrt(shape.fraction), np.sqrt(1-shape.fraction),
-                        len(self.values), *self._cuts.args,
-                        *map(_pointer, (self._map, self.outside, c, codes, out))):
-                    backend.generated += w
-                    backend.spatial += w
-                    return out
+            args = (_pointer(c), 0, None, None, None)
+            out = np.empty(w)
+        else:
+            if contrast.shape[1] != n:
+                raise ValueError("Contrasts do not match receiver field")
+            args = (None, len(contrast), *map(_pointer, plan))
+            out = np.empty((len(contrast), w))
+        shape = sampler.model.shapes[fit["shape"]]
+        work, codes = sampler.project(shape, eps, workspace=self.buffers, _packed=True)
+        if not self.lib.spatial_score_rows(
+                n, w, _pointer(sampler.restore), _pointer(work), _pointer(eps),
+                np.sqrt(shape.fraction), np.sqrt(1-shape.fraction),
+                len(self.values), *self._cuts.args, _pointer(self._map), _pointer(self.outside),
+                *args, _pointer(codes), _pointer(out)):
+            return None
+        backend.generated += w
+        backend.spatial += w
+        return out
+
+    def _single(self, backend, fit, eps, contrast):
+        out = self._packed_scores(backend, fit, eps, contrast, None)
+        if out is not None:
+            return out
         return self.transform(fit,self.project(backend,fit,eps),contrast)
+
+    def _grouped(self, backend, fit, eps, coeff, plan):
+        if plan is not None:
+            out = self._packed_scores(backend, fit, eps, coeff, plan)
+            if out is not None:
+                return out
+        return self._multi(fit, self.project(backend, fit, eps), coeff, plan)
 
     def score(self, backend, fit, eps, values, outside, contrast):
         self._pool(values,outside)
@@ -260,12 +284,11 @@ class FieldKernel:
                         if len(active)==1:
                             x = self._single(backend, refit, eps, coeff[active[0]])[None,:]
                         else:
-                            projected = self.project(backend,refit,eps)
                             # Within an outer draw the active set only shrinks.
                             if selected is None or len(selected) != len(active):
                                 selected = coeff[active]
                                 plan = _sparse_plan(selected) if len(self.values) <= 128 else None
-                            x = self._multi(refit, projected, selected, plan)
+                            x = self._grouped(backend, refit, eps, selected, plan)
                         self.release(eps, len(raw))
                     counts[active] += np.count_nonzero(x>=t[active,None],axis=1)
                     done += size

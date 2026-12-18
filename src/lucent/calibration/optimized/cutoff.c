@@ -111,6 +111,22 @@ static int make_table(uint8_t *table, int ncut, const double *lo, const double *
     return 1;
 }
 
+static void score_sparse(const Sparse *sparse, const uint8_t *codes,
+                         const double ranks[LANES][LARGE_LEVELS],
+                         int batches, int b, double *out) {
+    // Accumulate each output in original receiver order, vectorizing
+    // over independent fields only. Zero coefficients add nothing.
+    for (int r=0; r<sparse->rows; ++r) {
+        double acc[LANES] = {0};
+        for (int64_t j=sparse->offset[r]; j<sparse->offset[r+1]; ++j) {
+            const uint8_t *code = codes+(size_t)sparse->index[j]*LANES;
+            double a=sparse->weight[j];
+            for (int t=0; t<LANES; ++t) acc[t] += a*ranks[t][code[t]];
+        }
+        memcpy(out+(size_t)r*batches+b, acc, sizeof(acc));
+    }
+}
+
 static int transform_large(int n, int batches, int k, int ncut, int64_t si, int64_t sb,
         const double *z, const double *cum, const double *lo, const double *hi,
         const int64_t *mapping, const int64_t *outside, const double *contrast,
@@ -140,17 +156,7 @@ static int transform_large(int n, int batches, int k, int ncut, int64_t si, int6
         }
         for (int t=0; t<LANES; ++t) category_ranks(k, counts[t], ranks[t]);
         if (sparse) {
-            // Accumulate each output in original receiver order, vectorizing
-            // over independent fields only. Zero coefficients add nothing.
-            for (int r=0; r<sparse->rows; ++r) {
-                double acc[LANES] = {0};
-                for (int64_t j=sparse->offset[r]; j<sparse->offset[r+1]; ++j) {
-                    const uint8_t *code = codes+(size_t)sparse->index[j]*LANES;
-                    double a=sparse->weight[j];
-                    for (int t=0; t<LANES; ++t) acc[t] += a*ranks[t][code[t]];
-                }
-                memcpy(out+(size_t)r*batches+b, acc, sizeof(acc));
-            }
+            score_sparse(sparse, codes, ranks, batches, b, out);
             continue;
         }
         double sums[LANES] = {0};
@@ -249,10 +255,11 @@ void transform(int n, int batches, int k, int ncut, int64_t si, int64_t sb,
 
 /* Restore each unique-site spatial row once, then immediately classify a
    cache-sized slab. Only byte codes survive until all ranks are known. */
-int spatial_scores(int n, int w, const int64_t *restore, const double *work,
+int spatial_score_rows(int n, int w, const int64_t *restore, const double *work,
         const double *eps, double root, double noise, int k, int ncut, const double *cum,
         const double *lo, const double *hi, const int64_t *mapping, const int64_t *outside,
-        const double *contrast, uint8_t *codes, double *out) {
+        const double *contrast, int rows, const int64_t *offset, const int32_t *index,
+        const double *weight, uint8_t *codes, double *out) {
 #ifdef LUCENT_VECTOR_BINS
     enum { TILE = 128, WIDTH = 64 };
     uint8_t table[TABLE_SIZE];
@@ -289,6 +296,11 @@ int spatial_scores(int n, int w, const int64_t *restore, const double *work,
         for (int t=0; t<LANES; ++t) category_ranks(k, counts[b+t], ranks[t]);
         double sums[LANES] = {0};
         const uint8_t *src = codes+(size_t)b*n;
+        if (offset) {
+            Sparse sparse = {rows, offset, index, weight};
+            score_sparse(&sparse, src, ranks, w, b, out);
+            continue;
+        }
         for (int i=0; i<n; ++i)
             for (int t=0; t<LANES; ++t)
                 sums[t] += contrast[i]*ranks[t][src[(size_t)i*LANES+t]];
