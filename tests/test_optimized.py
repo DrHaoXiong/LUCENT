@@ -2,6 +2,7 @@
 import ctypes
 import platform
 import json
+import os
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
@@ -26,6 +27,69 @@ from lucent.spatial import SpatialData, prepare_hypothesis
 
 @unittest.skipUnless(platform.system() == "Linux", "Linux native field kernel")
 class BinningReplay(unittest.TestCase):
+    def test_native_cache_reuse_corruption_disable_and_modes(self):
+        from lucent.calibration import optimized
+        from lucent.calibration.optimized import native_cache
+
+        with tempfile.TemporaryDirectory() as folder, patch.dict(
+                os.environ, LUCENT_KERNEL_CACHE=folder):
+            root = Path(folder)
+            with patch.object(native_cache, "_key", return_value="test"):
+                def build():
+                    (root/"grid.so").write_bytes(b"\x7fELFtest")
+
+                with patch.object(native_cache, "_entry", return_value=root/"test.zip"):
+                    native_cache.cached_build(root, ["grid"], True, build)
+                    (root/"grid.so").unlink()
+                    native_cache.cached_build(root, ["grid"], True,
+                                              lambda: self.fail("cache miss"))
+                    self.assertEqual((root/"grid.so").read_bytes(), b"\x7fELFtest")
+                    (root/"test.zip").write_bytes(b"truncated")
+                    native_cache.cached_build(root, ["grid"], True, build)
+                    native_cache.cached_build(root, ["grid"], True,
+                                              lambda: self.fail("cache was not repaired"))
+            self.assertNotEqual(native_cache._key(["grid"], True),
+                                native_cache._key(["grid"], False))
+            with patch.dict(os.environ, LUCENT_KERNEL_CACHE="off"), patch.object(
+                    optimized, "_compile_library") as compile_lib, patch.object(
+                    optimized.field_kernel, "build"):
+                for options, expected in (({}, True), ({"multiprocess": True}, False),
+                                          ({"nngp": True}, False)):
+                    compile_lib.reset_mock()
+                    optimized._compile_kernels(root, **options)
+                    self.assertTrue(compile_lib.called)
+                    self.assertTrue(all(x.kwargs["openmp"] == expected
+                                        for x in compile_lib.call_args_list))
+
+    def test_sparse_active_sets_match_einsum_bitwise(self):
+        from lucent.calibration.optimized import field_kernel as fk
+
+        rng = np.random.default_rng(205)
+        n = 1237
+        coeff = np.zeros((7, n))
+        coeff[:, ::5] = rng.normal(size=coeff[:, ::5].shape)
+        coeff[2] = 0
+        self.assertIsNone(fk._sparse_plan(np.ones_like(coeff)))
+        with optimized_session() as session:
+            for levels in (3, 65, 128, 129):
+                v = np.arange(levels)
+                f = fk.FieldKernel(session.fields, None, v, rng.integers(0, 100, levels))
+                fit = dict(values=v, cumulative=np.linspace(0, 1, levels+1))
+                cuts = fk.Cutoffs(session.fields, fit["cumulative"][1:-1])
+                edge = np.r_[cuts.lo, cuts.hi, ndtri(fit["cumulative"]), np.nan]
+                for width in (1, 7, 8, 16, 32, 48, 63, 64):
+                    z = rng.normal(size=(n, width))
+                    z.flat[:len(edge)] = edge
+                    if width == 16:
+                        z = np.asfortranarray(z)
+                    ranks = f.transform(fit, z)
+                    for c in (coeff, coeff[[0, 2, 5]], coeff[[1, 4]]):
+                        plan = fk._sparse_plan(c)
+                        self.assertIsNotNone(plan)
+                        expected = np.einsum("ij,jk->ik", c, ranks, optimize=False)
+                        got = f._multi(fit, z, c, plan)
+                        np.testing.assert_array_equal(got.view(np.uint64), expected.view(np.uint64))
+
     def test_batched_scores_and_ranks_match_scalar_fields(self):
         from lucent.calibration.optimized import field_kernel
 
@@ -35,6 +99,11 @@ class BinningReplay(unittest.TestCase):
             library = field_kernel.load(tmp)
             for n, width, levels, ncut in [(25, 3, 9, 2), (31, 4, 9, 2),
                                             (1024, 7, 64, 16), (1025, 5, 64, 16),
+                                            (1025, 8, 64, 63), (1025, 9, 65, 17),
+                                            (1025, 9, 103, 99), (1025, 8, 128, 127),
+                                            (1041, 17, 128, 64), (1025, 9, 129, 128),
+                                            (1300, 17, 8, 6), (1300, 15, 10, 4),
+                                            (2300, 64, 22, 17), (2300, 64, 22, 1),
                                             (63, 8, 65, 16), (35, 11, 60, 17),
                                             (31, 6, 9, 0), (33, 64, 10, 4)]:
                 with self.subTest(n=n, width=width, levels=levels, ncut=ncut):
@@ -44,17 +113,22 @@ class BinningReplay(unittest.TestCase):
                     if ncut == 4:
                         # Extreme and repeated cutoffs also exercise the rounded-CDF fallback.
                         prob[1:5] = [1e-16, .5, .5, 1-1e-16]
+                    if ncut == 6:
+                        # Coincident/nearby cutoffs share the same lookup bucket.
+                        prob[1:7] = [.1, .5, .5, .50000000001, .50001, .999]
                     fit = {"values": support, "cumulative": prob}
                     kernel = field_kernel.FieldKernel(library, None, values, rng.integers(0, 10, levels))
                     cuts = field_kernel.Cutoffs(library, prob[1:-1])
                     probes = np.concatenate([cuts.lo, cuts.hi, np.nextafter(cuts.lo, -np.inf),
-                                             np.nextafter(cuts.hi, np.inf), ndtri(prob), [np.nan]])
+                                             np.nextafter(cuts.hi, np.inf), ndtri(prob),
+                                             [-10., -8., 8., 10., np.nan]])
                     z = rng.normal(size=(n, width))
                     z.flat[:len(probes)] = probes
                     for contrast in (None, rng.normal(size=n)):
                         single = [kernel.transform(fit, z[:, i:i+1], contrast) for i in range(width)]
                         expected = np.concatenate(single, axis=-1).view(np.uint64)
-                        for layout in (z, np.asfortranarray(z), z[::-1].copy()[::-1]):
+                        for layout in (z, np.asfortranarray(z), z[::-1].copy()[::-1],
+                                       z[:, ::-1].copy()[:, ::-1]):
                             actual = kernel.transform(fit, layout, contrast)
                             np.testing.assert_array_equal(actual.view(np.uint64), expected)
 
@@ -63,6 +137,25 @@ class BinningReplay(unittest.TestCase):
                      and "avx2" in Path("/proc/cpuinfo").read_text().split(),
                      "Linux x86-64 AVX2 kernels")
 class OptimizedReplay(unittest.TestCase):
+    def test_dense_samplers_replay_generic_fit(self):
+        rng = np.random.default_rng(16)
+        n = 192
+        labels = np.arange(65)
+        for sampler in ("eigen", "cpu-cholesky"):
+            with optimized_session(sampler=sampler) as session:
+                for xy in (rng.normal(size=(n, 2)), np.indices((12, 16)).reshape(2, -1).T):
+                    geom = session._receiver_geometry(object(), xy)
+                    generic = make_fit(session.row_bounds, dict(fits=0, evaluated=0, rechecks=0))
+                    with session._state(geom, labels, np.zeros_like(labels), 2) as (be, _):
+                        for levels in (3, 65, 9, 64, 2):
+                            raw = rng.permutation(np.arange(n) % levels)
+                            actual = be.fit(raw)
+                            expected = generic(be, raw)
+                            self.assertEqual(actual.keys(), expected.keys())
+                            for k in expected:
+                                self.assertEqual(np.asarray(actual[k]).tobytes(),
+                                                 np.asarray(expected[k]).tobytes(), k)
+
     def test_tail_pruning_preserves_refit_diagnostics(self):
         rng = np.random.default_rng(4817)
         xy = np.indices((15, 15)).reshape(2, -1).T.astype(float)

@@ -1,20 +1,20 @@
 /* Keep the row-bound ABI for paired comparison. Use the four original Owen
    corners when the coarse interval alone cannot rule out the extreme tail. */
 #include "cached_corners.h"
+#include "scratch.h"
 #include <stdlib.h>
 
 enum { DEGREE=16 };
 typedef struct { double c[DEGREE],mass,variance,lo,hi; } Marginal;
 typedef struct { double c[DEGREE],base,scale,upper; } Cell;
 
-int row_bounds(int rows,int n,int categories,const double *z,const double *cdf,
-               const int64_t *left,const int64_t *right,const int64_t *weights,
-               const double *rho,double *low,double *high,const double *inner_l,
-               const double *inner_u,int tighten) {
-    (void)inner_l;(void)inner_u;(void)tighten;
-    Marginal *bins=calloc(categories,sizeof(*bins));
-    Cell *cells=malloc((size_t)n*sizeof(*cells));
-    if(!bins||!cells) {free(bins);free(cells);return 0;}
+static int bound_rows(FitScratch *scratch,int rows,int n,int categories,const double *z,const double *cdf,
+                      const int64_t *left,const int64_t *right,const int64_t *weights,
+                      const double *rho,double *low,double *high,
+                      double *packed,int64_t *span) {
+    Marginal *bins=fit_reserve(scratch,(size_t)categories*sizeof(*bins)+(size_t)n*sizeof(Cell));
+    if(!bins) return 0;
+    Cell *cells=(Cell *)(bins+categories);
     double last[DEGREE]={0},roots[DEGREE+1];
     for(int k=0;k<=DEGREE;++k) roots[k]=sqrt((double)k);
     for(int i=0;i<=categories;++i) {
@@ -37,6 +37,23 @@ int row_bounds(int rows,int n,int categories,const double *z,const double *cdf,
     }
     for(int j=0;j<n;++j) {
         const Marginal *a=&bins[left[j]],*b=&bins[right[j]];
+        if (packed) {
+            // Reuse exactly the same normal corners as the grid. The first
+            // eight rows hold z and Phi(z), not the empirical CDF itself.
+            double *p = packed+j;
+            p[0] = z[left[j]];   p[n] = z[left[j]+1];
+            p[2*n] = z[right[j]]; p[3*n] = z[right[j]+1];
+            p[4*n] = a->lo; p[5*n] = a->hi;
+            p[6*n] = b->lo; p[7*n] = b->hi;
+            // Integrate over the smaller empirical span, keeping the left
+            // interval on ties just as in the generic 256-node verifier.
+            int swap = a->mass > b->mass;
+            span[j] = swap ? right[j] : left[j];
+            p[8*n] = swap ? b->mass : a->mass;
+            p[9*n] = swap ? a->mass : b->mass;
+            p[10*n] = swap ? p[0] : p[2*n];
+            p[11*n] = swap ? p[n] : p[3*n];
+        }
         Cell *s=&cells[j];
         s->base=a->mass*b->mass;s->scale=sqrt(a->variance*b->variance);
         s->upper=fmin(a->mass,b->mass)+5e-14;
@@ -84,5 +101,20 @@ int row_bounds(int rows,int n,int categories,const double *z,const double *cdf,
             low[i]=lsum-1e-8;high[i]=hsum+1e-8;
         }
     }
-    free(cells);free(bins);return 1;
+    if (!scratch) free(bins);
+    return 1;
+}
+
+int row_bounds(FitScratch *scratch,int rows,int n,int categories,const double *z,const double *cdf,
+               const int64_t *left,const int64_t *right,const int64_t *weights,
+               const double *rho,double *low,double *high,const double *inner_l,
+               const double *inner_u,int tighten) {
+    (void)inner_l;(void)inner_u;(void)tighten;
+    return bound_rows(scratch,rows,n,categories,z,cdf,left,right,weights,rho,low,high,NULL,NULL);
+}
+
+int empirical_bounds(FitScratch *scratch,int rows,int n,int categories,const double *z,const double *cdf,
+                     const int64_t *left,const int64_t *right,const int64_t *weights,
+                     const double *rho,double *low,double *high,double *packed,int64_t *span) {
+    return bound_rows(scratch,rows,n,categories,z,cdf,left,right,weights,rho,low,high,packed,span);
 }

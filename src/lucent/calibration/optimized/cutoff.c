@@ -73,6 +73,99 @@ static void category_ranks(int k, const int64_t *counts, double *ranks) {
 /* Bound the stack scratch independently of the caller's pool and support. */
 enum { MAX_RECEIVERS = 1024, MAX_LEVELS = 64, MAX_CUTS = 16 };
 
+/* Quantize only to locate a safe interval. Mark every bucket touching a
+   guard for the exact search, including ties, rounded cutoffs and NaNs.
+   The same monotone map is used for both the guards and the samples. */
+enum { TABLE_SIZE = 2048, LANES = 8, SEARCH = 255 };
+/* The large-pool lookup stores one byte per level. Leave the small AVX2
+   buffers unchanged and reserve SEARCH for the exact guard fallback. */
+enum { LARGE_LEVELS = 128 };
+_Static_assert(LARGE_LEVELS <= SEARCH, "lookup level collides with guard code");
+static inline int bucket(double x) {
+    if (x < -8.) return 0;
+    if (!(x < 8.)) return TABLE_SIZE-1;
+    int j = (int)((x+8.)*(TABLE_SIZE/16));
+    return j < TABLE_SIZE ? j : TABLE_SIZE-1;
+}
+
+typedef struct {
+    int rows;
+    const int64_t *offset;
+    const int32_t *index;
+    const double *weight;
+} Sparse;
+
+static int make_table(uint8_t *table, int ncut, const double *lo, const double *hi,
+                      const int64_t *mapping) {
+    int start = 0;
+    for (int j=0; j<ncut; ++j) {
+        if (!isfinite(lo[j]) || !isfinite(hi[j])) return 0;
+        int a = bucket(lo[j]), end = bucket(hi[j])+1;
+        if (end < start || a >= end) return 0;
+        if (a > start) memset(table+start, (int)mapping[j], a-start);
+        memset(table+a, SEARCH, end-a);
+        start = end;
+    }
+    memset(table+start, (int)mapping[ncut], TABLE_SIZE-start);
+    table[TABLE_SIZE-1] = SEARCH;
+    return 1;
+}
+
+static int transform_large(int n, int batches, int k, int ncut, int64_t si, int64_t sb,
+        const double *z, const double *cum, const double *lo, const double *hi,
+        const int64_t *mapping, const int64_t *outside, const double *contrast,
+        int64_t *bins, double *out, const Sparse *sparse) {
+    uint8_t table[TABLE_SIZE];
+    if (!make_table(table, ncut, lo, hi, mapping)) return 0;
+
+    /* Reuse the caller's int64 scratch as eight byte-sized codes per
+       receiver. Keep each field's category counts and sum independent. */
+    uint8_t *codes = (uint8_t *)bins;
+    int64_t counts[LANES][LARGE_LEVELS];
+    double ranks[LANES][LARGE_LEVELS];
+    int b = 0;
+    for (; b<=batches-LANES; b+=LANES) {
+        for (int t=0; t<LANES; ++t)
+            memcpy(counts[t], outside, (size_t)k*sizeof(*outside));
+        for (int i=0; i<n; ++i) {
+            const double *row = z+i*si+b*sb;
+            if (sb == 1 && i < n-12) __builtin_prefetch(row+12*si, 0, 1);
+            for (int t=0; t<LANES; ++t) {
+                double x = row[t*sb];
+                int level = table[bucket(x)];
+                if (level == SEARCH) level = (int)mapping[bin(x,ncut,cum,lo,hi)];
+                codes[(size_t)i*LANES+t] = (uint8_t)level;
+                ++counts[t][level];
+            }
+        }
+        for (int t=0; t<LANES; ++t) category_ranks(k, counts[t], ranks[t]);
+        if (sparse) {
+            // Accumulate each output in original receiver order, vectorizing
+            // over independent fields only. Zero coefficients add nothing.
+            for (int r=0; r<sparse->rows; ++r) {
+                double acc[LANES] = {0};
+                for (int64_t j=sparse->offset[r]; j<sparse->offset[r+1]; ++j) {
+                    const uint8_t *code = codes+(size_t)sparse->index[j]*LANES;
+                    double a=sparse->weight[j];
+                    for (int t=0; t<LANES; ++t) acc[t] += a*ranks[t][code[t]];
+                }
+                memcpy(out+(size_t)r*batches+b, acc, sizeof(acc));
+            }
+            continue;
+        }
+        double sums[LANES] = {0};
+        for (int i=0; i<n; ++i) {
+            for (int t=0; t<LANES; ++t) {
+                double rank = ranks[t][codes[(size_t)i*LANES+t]];
+                if (contrast) sums[t] += contrast[i]*rank;
+                else out[(size_t)i*batches+b+t] = rank;
+            }
+        }
+        if (contrast) memcpy(out+b, sums, sizeof(sums));
+    }
+    return b;
+}
+
 __attribute__((target("avx2")))
 static int transform_four_fields(int n, int batches, int k, int ncut, int64_t si,
         const double *z, const double *cum, const double *lo, const double *hi,
@@ -130,7 +223,9 @@ void transform(int n, int batches, int k, int ncut, int64_t si, int64_t sb,
                int64_t *bins, int64_t *counts, double *ranks, double *out) {
     int b = 0;
 #ifdef LUCENT_VECTOR_BINS
-    if (sb == 1 && batches >= 4 && n <= MAX_RECEIVERS && k <= MAX_LEVELS &&
+    if (n > MAX_RECEIVERS && batches >= LANES && k <= LARGE_LEVELS && ncut >= 2)
+        b = transform_large(n,batches,k,ncut,si,sb,z,cum,lo,hi,mapping,outside,contrast,bins,out,NULL);
+    else if (sb == 1 && batches >= 4 && n <= MAX_RECEIVERS && k <= MAX_LEVELS &&
             ncut >= 2 && ncut <= MAX_CUTS && __builtin_cpu_supports("avx2"))
         b = transform_four_fields(n, batches, k, ncut, si, z, cum, lo, hi,
                                   mapping, outside, contrast, out);
@@ -150,4 +245,72 @@ void transform(int n, int batches, int k, int ncut, int64_t si, int64_t sb,
             for (int i=0; i<n; ++i) out[(size_t)i*batches+b]=ranks[bins[i]];
         }
     }
+}
+
+/* Restore each unique-site spatial row once, then immediately classify a
+   cache-sized slab. Only byte codes survive until all ranks are known. */
+int spatial_scores(int n, int w, const int64_t *restore, const double *work,
+        const double *eps, double root, double noise, int k, int ncut, const double *cum,
+        const double *lo, const double *hi, const int64_t *mapping, const int64_t *outside,
+        const double *contrast, uint8_t *codes, double *out) {
+#ifdef LUCENT_VECTOR_BINS
+    enum { TILE = 128, WIDTH = 64 };
+    uint8_t table[TABLE_SIZE];
+    if (w < LANES || w > WIDTH || w % LANES || k > LARGE_LEVELS || ncut < 2 ||
+        !make_table(table, ncut, lo, hi, mapping)) return 0;
+    int64_t counts[WIDTH][LARGE_LEVELS];
+    double ranks[LANES][LARGE_LEVELS], slab[TILE*WIDTH];
+    for (int t=0; t<w; ++t)
+        memcpy(counts[t], outside, (size_t)k*sizeof(*outside));
+    for (int from=0; from<n; from+=TILE) {
+        const int to = from+TILE < n ? from+TILE : n;
+        for (int i=from; i<to; ++i) {
+            const double *row = work+(size_t)restore[i]*w;
+            const double *ind = eps+n+i;
+            double *dst = slab+(i-from)*w;
+            for (int t=0; t<w; ++t)
+                dst[t] = row[t]*root + noise*ind[(size_t)t*2*n];
+        }
+        for (int b=0; b<w; b+=LANES) {
+            uint8_t *dst = codes+(size_t)b*n;
+            for (int i=from; i<to; ++i) {
+                const double *row = slab+(i-from)*w+b;
+                for (int t=0; t<LANES; ++t) {
+                    double x = row[t];
+                    int level = table[bucket(x)];
+                    if (level == SEARCH) level = (int)mapping[bin(x,ncut,cum,lo,hi)];
+                    dst[(size_t)i*LANES+t] = (uint8_t)level;
+                    ++counts[b+t][level];
+                }
+            }
+        }
+    }
+    for (int b=0; b<w; b+=LANES) {
+        for (int t=0; t<LANES; ++t) category_ranks(k, counts[b+t], ranks[t]);
+        double sums[LANES] = {0};
+        const uint8_t *src = codes+(size_t)b*n;
+        for (int i=0; i<n; ++i)
+            for (int t=0; t<LANES; ++t)
+                sums[t] += contrast[i]*ranks[t][src[(size_t)i*LANES+t]];
+        memcpy(out+b, sums, sizeof(sums));
+    }
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+int sparse_scores(int n, int batches, int k, int ncut, int rows, int64_t si, int64_t sb,
+                  const double *z, const double *cum, const double *lo, const double *hi,
+                  const int64_t *mapping, const int64_t *outside, int64_t *bins,
+                  const int64_t *offset, const int32_t *index, const double *weight,
+                  double *out) {
+#ifdef LUCENT_VECTOR_BINS
+    if (k <= LARGE_LEVELS && ncut >= 2 && batches >= LANES && batches % LANES == 0) {
+        Sparse sparse = {rows, offset, index, weight};
+        return transform_large(n,batches,k,ncut,si,sb,z,cum,lo,hi,mapping,outside,
+                               NULL,bins,out,&sparse) == batches;
+    }
+#endif
+    return 0;
 }

@@ -3,6 +3,7 @@
 #include <immintrin.h>
 #include <math.h>
 #include <stdint.h>
+#include "scratch.h"
 
 extern __m256d _ZGVdN4v_erfc(__m256d);
 
@@ -52,7 +53,7 @@ void integrate(int rows,int n,int order,int threads,const int64_t *index,
 enum { D=96, Q=256, NS=512, NE=512 };
 typedef struct {uint64_t key; int used; double v[D];} Endpoint;
 typedef struct {int used;double nodes[Q],mu[D],bound;} Span;
-typedef struct {double roots[D+1],w[Q];int weights_set;Span spans[NS];Endpoint ends[NE];
+typedef struct {FitScratch scratch; double roots[D+1],w[Q];int weights_set;Span spans[NS];Endpoint ends[NE];
                 uint64_t calls,expanded,direct,hits,misses;} Context;
 typedef struct {double mu[D],bound;} Moment;
 typedef struct {double v[D],tail_scale;} Terms;
@@ -63,7 +64,8 @@ void *create_ctx(void) {
     if(c) for(int k=0;k<=D;++k)c->roots[k]=sqrt((double)k);
     return c;
 }
-void free_ctx(void *c) {free(c);}
+void free_ctx(Context *c) {if (c) free(c->scratch.data); free(c);}
+FitScratch *fit_scratch(Context *c) {return &c->scratch;}
 void context_stats(Context *c,uint64_t *s) {
     s[0]=c->calls;s[1]=c->expanded;s[2]=c->direct;s[3]=c->hits;s[4]=c->misses;
 }
@@ -126,13 +128,14 @@ void moment_integrate(Context *c,int rows,int n,int order,int threads,const int6
                       const double *lower,const double *upper,const double *rho,double *out) {
     int num=0;
     for(int j=0;j<n;++j) if(index[j]>=num) num=(int)index[j]+1;
-    Moment *m=malloc((size_t)num*sizeof(*m));
-    Terms *terms=malloc((size_t)n*sizeof(*terms));
-    int *ids=malloc((size_t)n*sizeof(*ids));
-    if(!m || !terms || !ids || order!=Q) {
+    Moment *m=fit_reserve(&c->scratch, (size_t)num*sizeof(*m) +
+                          (size_t)n*(sizeof(Terms)+sizeof(int)));
+    if(!m || order!=Q) {
         integrate(rows,n,order,threads,index,nodes,w,width,other,lower,upper,rho,out);
-        free(m);free(terms);free(ids);return;
+        return;
     }
+    Terms *terms=(Terms *)(m+num);
+    int *ids=(int *)(terms+n);
     if(!c->weights_set || memcmp(c->w,w,sizeof c->w)) {
         memset(c->spans,0,sizeof c->spans);memcpy(c->w,w,sizeof c->w);c->weights_set=1;
     }
@@ -197,5 +200,4 @@ void moment_integrate(Context *c,int rows,int n,int order,int threads,const int6
         out[i]=width[j]*sum;
     }
     c->calls++;c->expanded+=used;c->direct+=original;
-    free(m);free(terms);free(ids);
 }

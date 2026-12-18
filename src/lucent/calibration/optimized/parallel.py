@@ -19,6 +19,14 @@ from .nngp import ORDER_SEED, NEIGHBORS
 log = logging.getLogger(__name__)
 
 
+def _drain(pending):
+    # Cancel the whole queue before waiting. Otherwise later jobs can start
+    # while the first running job is finishing.
+    started = [future for future in pending if not future.cancel()]
+    for future in started:
+        future.result()
+
+
 def _ordered(pool, function, items, limit):
     """Bound live innovations and retire jobs in submission order."""
     pending = deque()
@@ -30,21 +38,59 @@ def _ordered(pool, function, items, limit):
         while pending:
             yield pending.popleft().result()
     finally:
-        for future in pending:
-            if not future.cancel():
-                future.result()
+        _drain(pending)
 
 
-def _outer_blocks(pool, function, items, workers, target):
-    """Keep single-contrast tail jobs busy even if an early ID is very slow.
+class _InnerTail:
+    """Lend idle slots in this pool, only after the last outer submission."""
 
-    Submit ascending blocks. Completed hits, even out of order, provide an
-    upper bound on the required prefix. After target hits no new block can
-    affect that prefix. Only ordered retirement can determine the actual stop.
+    def __init__(self, pool, state):
+        self.pool = pool
+        self.state = state
+        self.helpers = 0
+
+    def share(self, workers, outstanding):
+        # Each outstanding outer future already owns (or still needs) one
+        # worker. Reserve those first. No new outer jobs can enter this pool
+        # until the current generator is drained, so this limit only grows.
+        if outstanding:
+            self.helpers = min(4, (workers - outstanding) // outstanding)
+
+    def scores(self, fit, rng, n, contrast, remaining):
+        owner = self.state.backend
+
+        def project(eps):
+            worker, field = self.state.backend, self.state.fields
+            result = field._single(worker, fit, eps, contrast)
+            field.release(eps, n)
+            return result
+
+        # The outer worker alone consumes its private RNG. Recheck the fair
+        # share periodically and never materialize more than a few batches.
+        for start in range(0, remaining, 4096):
+            end = min(remaining, start + 4096)
+            stream = (
+                self.state.fields.draw(owner, fit, rng, n, min(64, end - i))
+                for i in range(start, end, 64)
+            )
+            yield from _ordered(self.pool, project, stream, self.helpers)
+
+
+def _outer_blocks(pool, function, items, workers, target, tail=None):
+    """Submit ascending blocks and retire them in order.
+
+    target is the remaining hit count for each active contrast. If even one
+    reaches it among completed blocks, the first retirement must lie within
+    the submitted prefix. Only ordered retirement determines the actual stop.
     """
     pending = {}
     ready = {}
-    hits = cursor = 0
+    remaining = np.array(target, dtype=np.int64, ndmin=1)
+    # A grouped suffix must be replayed when the active set changes. Bound
+    # both running and buffered work, but keep the long single-contrast tail.
+    ready_limit = workers if remaining.size > 1 else 32768
+    enough = False
+    cursor = 0
     completed = 0
     source = enumerate(items)
     exhausted = False
@@ -52,9 +98,9 @@ def _outer_blocks(pool, function, items, workers, target):
         while True:
             while (
                 not exhausted
-                and hits < target
+                and not enough
                 and len(pending) < workers
-                and len(ready) < 32768
+                and len(ready) < ready_limit
             ):
                 item = next(source, None)
                 if item is None:
@@ -62,17 +108,20 @@ def _outer_blocks(pool, function, items, workers, target):
                     break
                 index, args = item
                 pending[pool.submit(function, args)] = index
+            if tail is not None and (exhausted or enough):
+                tail.share(workers, len(pending))
             while cursor in ready:
                 yield ready.pop(cursor)
                 cursor += 1
             if not pending:
-                if exhausted or hits >= target:
+                if exhausted or enough:
                     break
                 continue
             finished, _ = wait(pending, return_when=FIRST_COMPLETED)
             for future in finished:
                 result = future.result()
-                hits += sum(row[0] for row in result)
+                remaining -= result[0] if len(result) == 1 else np.sum(result, axis=0)
+                enough = np.any(remaining <= 0)
                 completed += len(result)
                 if completed % 1024 == 0:
                     log.info(
@@ -80,9 +129,7 @@ def _outer_blocks(pool, function, items, workers, target):
                     )
                 ready[pending.pop(future)] = result
     finally:
-        for future in pending:
-            if not future.cancel():
-                future.result()
+        _drain(pending)
 
 
 def run_group(
@@ -151,60 +198,69 @@ def run_group(
         before = work()
         start = perf_counter()
         y = refit.positive_ecdf(raw[:, None], values, outside)
-        cutoffs = []
-        observed_scores = []
-        observed_prefixes = []
-        for i in indices:
+        # Each contrast owns a separate RNG and checkpoint. When there are
+        # enough independent streams, give one whole stream to each worker.
+        # Never submit additional batches from inside a worker.
+        by_contrast = workers > 1 and len(indices) >= min(workers, 4)
+
+        def observed(i):
             contrast = coeff[i]
             score = float(refit._score(contrast, y)[0])
             if score <= 1.0e-12:
                 raise ValueError("Expected a positive contrast")
-            observed_scores.append(score)
             rng = refit._rng(seed("bc-observed", name, *key, ids[i]), "observed_inner")
 
-            # Only the submitting thread consumes the observed RNG.
-            def count(eps, contrast=contrast, score=score):
+            def count(eps):
                 draws = state.fields.score(
                     state.backend, fit, eps, values, outside, contrast
                 )
+                state.fields.release(eps, len(raw))
                 return int(np.count_nonzero(draws >= score))
 
             obs_name = f"{name}-observed-{i}"
             old = checkpoint.load(obs_name)
             done = old.get("done", 0)
             total = old.get("hits", 0)
-            observed_prefixes.append(done)
+            prefix = done
             if old:
                 rng.bit_generator.state = old["rng"]
-            # Drain pending batches before saving the RNG at a chunk boundary.
+            # Save only once this stream has consumed the entire chunk.
             while done < r:
                 end = min(done + 4096, r)
                 stream = (
-                    refit.innovations(backend, fit, rng, len(raw), min(64, end - t))
+                    fields.draw(backend, fit, rng, len(raw), min(64, end - t))
                     for t in range(done, end, 64)
                 )
-                total += sum(_ordered(pool, count, stream, workers))
+                if by_contrast:
+                    total += sum(map(count, stream))
+                else:
+                    total += sum(_ordered(pool, count, stream, workers))
                 done = end
                 checkpoint.save(
                     obs_name, done=done, hits=total, rng=rng.bit_generator.state
                 )
                 if r > 4096:
-                    log.info(
-                        "%s inner %d/%d in %.3fs", name, done, r, perf_counter() - start
-                    )
-            cutoffs.append(total)
+                    log.info("%s inner %d/%d in %.3fs", obs_name, done, r, perf_counter() - start)
+            return total, score, prefix
+
+        records = (
+            _ordered(pool, observed, indices, workers) if by_contrast
+            else map(observed, indices)
+        )
+        cutoffs, observed_scores, observed_prefixes = map(list, zip(*records))
         observed_s = perf_counter() - start
         log.info("%s observed %s in %.3fs", name, cutoffs, observed_s)
         k = np.array(cutoffs)
         contrasts = coeff[indices]
         trace = [[] for _ in indices]
-        # Modest chunks limit speculative work for early stopping. Each outer ID
-        # and its inner stream are independent of completion order.
-        width = min(block_size, 4 if len(raw) >= 8192 else 16)
+        # Use one outer ID per grouped job, even for the final survivor:
+        # a nearly complete contrast may need only one more hit.
+        width = min(block_size, 4 if len(raw) >= 8192 else 16) if len(indices) == 1 else 1
+        lend = workers >= 3 and len(raw) >= 8192 and r >= 4096
+        tail = None
 
         def block(args):
-            a, active = args
-            c, q = contrasts[active], k[active]
+            a, c, q = args
             worker, field = state.backend, state.fields
             out = []
             for u in range(a, min(a + width, b)):
@@ -226,6 +282,7 @@ def run_group(
                             u + 1,
                             refit,
                             field.score,
+                            tail=tail,
                         )[0]
                     )
             return out
@@ -243,7 +300,7 @@ def run_group(
         offset = 0
 
         def event(u, active):
-            nonlocal previous, batches, chunk, offset
+            nonlocal previous, batches, chunk, offset, tail
             if u < skip:
                 replay = [int(u in prior_hits[j]) for j in active]
                 for j, h in zip(active, replay, strict=True):
@@ -254,13 +311,18 @@ def run_group(
                 if batches is not None:
                     batches.close()
                 previous = active.copy()
-                tasks = ((a, previous) for a in range(u, b, width))
-                # Buffer compact binary events to keep threads busy on long tails.
-                window = workers * (8 if len(raw) >= 8192 and workers > 1 else 1)
-                if len(indices) == 1 and workers > 1:
-                    batches = _outer_blocks(pool, block, tasks, workers, target)
+                # Share read-only slices until the next retirement.
+                c, q = contrasts[active], k[active]
+                tasks = ((a, c, q) for a in range(u, b, width))
+                if workers > 1:
+                    # trace includes the accepted checkpoint prefix.
+                    remaining = [target - len(trace[j]) for j in active]
+                    # A new active set has a new reservation. close() above
+                    # finishes all previous workers before this is replaced.
+                    tail = _InnerTail(pool, state) if lend else None
+                    batches = _outer_blocks(pool, block, tasks, workers, remaining, tail)
                 else:
-                    batches = _ordered(pool, block, tasks, window)
+                    batches = _ordered(pool, block, tasks, 1)
                 chunk = ()
             if not chunk or u - offset == len(chunk):
                 chunk = next(batches)
@@ -328,7 +390,11 @@ def run_group(
                     session._state(backend.geom, values, outside, len(ids))
                 )
             )
+        # Exactly one group shape per queue. A batch returns to the queue
+        # only after its consumer finishes reading the innovations.
+        noise_pool = SimpleQueue() if len(raw) >= 8192 else None
         for item in states:
+            item[1].noise_pool = noise_pool
             slots.put(item)
         pool = stack.enter_context(ThreadPoolExecutor(workers, initializer=init))
         first = stage(list(range(len(ids))), shallow, "screen")

@@ -1,5 +1,6 @@
 """Optional float64 inner field kernel for a frozen receiver pool."""
 import ctypes
+from queue import Empty
 from pathlib import Path
 import subprocess
 
@@ -29,6 +30,10 @@ def load(directory):
         function = getattr(lib, name)
         function.argtypes = args
         function.restype = None
+    lib.sparse_scores.argtypes = [i]*5+[long]*2+[p]*11
+    lib.sparse_scores.restype = i
+    lib.spatial_scores.argtypes = [i, i, p, p, p, ctypes.c_double, ctypes.c_double, i, i] + [p]*8
+    lib.spatial_scores.restype = i
     get = ctypes.pythonapi.PyCapsule_GetPointer
     get.argtypes = [ctypes.py_object, ctypes.c_char_p]
     get.restype = p
@@ -53,11 +58,30 @@ class Cutoffs:
         return result.reshape(np.shape(z))
 
 
+def _sparse_plan(coeff):
+    """Pack finite nonzeros in ascending receiver order for one active set."""
+    rows, n = coeff.shape
+    if (coeff.dtype != np.float64 or rows < 2 or n <= 1024 or n >= 2**31
+            or rows >= 2**31 or not coeff.flags.c_contiguous):
+        return None
+    counts = np.count_nonzero(coeff, axis=1)
+    nnz = int(counts.sum())
+    if nnz > min(coeff.size // 3, 1 << 20):
+        return None
+    flat = np.flatnonzero(coeff)
+    weights = coeff.ravel()[flat]
+    if not np.isfinite(weights).all():
+        return None
+    return np.r_[0, counts.cumsum(dtype=np.int64)], (flat % n).astype(np.int32), weights
+
+
 class FieldKernel:
     """One instance per receiver group/worker. project supplies the original Gaussian transform."""
-    def __init__(self, lib, project, values, outside, *, small_first=False):
+    def __init__(self, lib, project, values, outside, *, small_first=False, buffers=None):
         self.lib = lib
         self.project = project
+        self.buffers = buffers
+        self.noise_pool = None
         self.values = np.asarray(values)
         self.outside = np.ascontiguousarray(outside, dtype=np.int64)
         if (self.values.ndim != 1 or len(self.values) == 0 or self.values[0] != 0
@@ -86,6 +110,8 @@ class FieldKernel:
         self._map = np.ascontiguousarray(mapping,dtype=np.int64)
         # The original native search clamps indices to the last support value.
         self._cuts = Cutoffs(self.lib, cum[1:-1])
+        self._can_tile = (self.buffers is not None and len(self.values) <= 128
+                          and len(self._cuts.cum) >= 2 and np.isfinite(self._cuts.hi).all())
         self._fit = fit
 
     def transform(self, fit, z, contrast=None):
@@ -109,17 +135,78 @@ class FieldKernel:
                            _pointer(self._counts),_pointer(self._ranks),_pointer(out))
         return out
 
+    def _multi(self, fit, projected, coeff, plan):
+        n, width = projected.shape
+        if plan is not None and width in (8, 16, 32, 48, 64):
+            self._prepare(fit)
+            if len(self._bins) != n:
+                self._bins = np.empty(n, dtype=np.int64)
+            out = np.empty((len(coeff), width))
+            z = np.asarray(projected, dtype=np.float64)
+            ok = self.lib.sparse_scores(
+                n, width, len(self.values), len(self._cuts.cum), len(coeff),
+                z.strides[0]//8, z.strides[1]//8, _pointer(z), *self._cuts.args[1:],
+                _pointer(self._map), _pointer(self.outside), _pointer(self._bins),
+                *map(_pointer, plan), _pointer(out))
+            if ok:
+                return out
+        ranks = self.transform(fit, projected)
+        return np.einsum("ij,jk->ik", coeff, ranks, optimize=False)
+
     def _pool(self, values, outside):
         if ((values is not self.values and not np.array_equal(values,self.values)) or
                 (outside is not self._source_outside and not np.array_equal(outside,self.outside))):
             raise ValueError("Kernel is bound to a different receiver pool")
 
-    def score(self, backend, fit, eps, values, outside, contrast):
-        self._pool(values,outside)
+    def draw(self, backend, fit, rng, n, width):
+        """Only recycle full spatial batches. The original RNG owns every draw."""
+        if self.noise_pool is not None and width == 64 and fit["shape"] != 0:
+            try:
+                eps = self.noise_pool.get_nowait()
+            except Empty:
+                pass
+            else:
+                rng.standard_normal(out=eps.T)
+                return eps
+        return innovations(backend, fit, rng, n, width)
+
+    def release(self, eps, n):
+        if self.noise_pool is not None and eps.shape == (2*n, 64):
+            self.noise_pool.put(eps)
+
+    def _single(self, backend, fit, eps, contrast):
+        # The fast path only consumes immediate single-contrast scores.
+        # Keep the full projection for duplicate sites and partial lanes.
+        w = eps.shape[1]
+        if (self.buffers is not None and fit["shape"] != 0 and w in (8, 16, 32, 48, 64)
+                and backend.nngp.inverse is None
+                and eps.dtype == np.float64 and eps.flags.f_contiguous and eps.flags.aligned):
+            self._prepare(fit)
+            sampler = backend.nngp
+            n = sampler.model.n
+            c = np.ascontiguousarray(contrast, dtype=np.float64)
+            if c.shape != (n,):
+                raise ValueError("Contrast does not match receiver field")
+            if self._can_tile:
+                shape = sampler.model.shapes[fit["shape"]]
+                work, codes = sampler.project(shape, eps, workspace=self.buffers, _packed=True)
+                out = np.empty(w)
+                if self.lib.spatial_scores(
+                        n, w, _pointer(sampler.restore), _pointer(work), _pointer(eps),
+                        np.sqrt(shape.fraction), np.sqrt(1-shape.fraction),
+                        len(self.values), *self._cuts.args,
+                        *map(_pointer, (self._map, self.outside, c, codes, out))):
+                    backend.generated += w
+                    backend.spatial += w
+                    return out
         return self.transform(fit,self.project(backend,fit,eps),contrast)
 
+    def score(self, backend, fit, eps, values, outside, contrast):
+        self._pool(values,outside)
+        return self._single(backend, fit, eps, contrast)
+
     def rounds(self, raw, values, outside, coeff, backend, fit, group_seed, cutoffs,
-               r, begin, end, rc, score):
+               r, begin, end, rc, score, *, tail=None):
         self._pool(values,outside)
         k = np.asarray(cutoffs)
         hits = np.zeros(len(k),dtype=np.int64)
@@ -149,28 +236,48 @@ class FieldKernel:
             # necessary. Preserve the original small-budget and eigen paths.
             probe = (not short_first and r > 64 and len(active) == 1
                      and k[active[0]] == 0 and getattr(backend, "split_innovations", False))
-            while len(active):
-                size = 64
-                if probe and done < 64:
-                    size = 16 if done == 0 else 48
-                elif short_first and len(active)==1 and k[active[0]]==0 and done<56:
-                    size = 8 if done==0 else (16 if done==8 else 32)
-                size = min(size,r-done)
-                eps = innovations(backend, refit, rng, len(raw), size)
-                projected = self.project(backend,refit,eps)
-                if len(active)==1:
-                    x = self.transform(refit,projected,coeff[active[0]])[None,:]
-                else:
-                    ranks = self.transform(refit,projected)
-                    x = np.einsum("ij,jk->ik",coeff[active],ranks,optimize=False)
-                counts[active] += np.count_nonzero(x>=t[active,None],axis=1)
-                done += size
-                physical += size
-                stop = (counts[active]>k[active]) | (counts[active]+r-done<=k[active])
-                idx = active[stop]
-                hits[idx] += counts[idx]<=k[idx]
-                if done==r:
-                    complete[idx] += 1
-                    equals[idx] += counts[idx]==k[idx]
-                active = active[~stop]
+            stream = None
+            selected = plan = None
+            try:
+                while len(active):
+                    # Keep short probes and grouped arithmetic unchanged. Once
+                    # only one contrast remains, its score batches are independent.
+                    if (tail is not None and stream is None and done >= 1024
+                            and r - done > 64 and len(active) == 1
+                            and refit["shape"] != 0 and tail.helpers >= 2):
+                        stream = tail.scores(refit, rng, len(raw), coeff[active[0]], r - done)
+                    if stream is not None:
+                        x = next(stream)[None, :]
+                        size = x.shape[1]
+                    else:
+                        size = 64
+                        if probe and done < 64:
+                            size = 16 if done == 0 else 48
+                        elif short_first and len(active)==1 and k[active[0]]==0 and done<56:
+                            size = 8 if done==0 else (16 if done==8 else 32)
+                        size = min(size,r-done)
+                        eps = self.draw(backend, refit, rng, len(raw), size)
+                        if len(active)==1:
+                            x = self._single(backend, refit, eps, coeff[active[0]])[None,:]
+                        else:
+                            projected = self.project(backend,refit,eps)
+                            # Within an outer draw the active set only shrinks.
+                            if selected is None or len(selected) != len(active):
+                                selected = coeff[active]
+                                plan = _sparse_plan(selected) if len(self.values) <= 128 else None
+                            x = self._multi(refit, projected, selected, plan)
+                        self.release(eps, len(raw))
+                    counts[active] += np.count_nonzero(x>=t[active,None],axis=1)
+                    done += size
+                    physical += size
+                    stop = (counts[active]>k[active]) | (counts[active]+r-done<=k[active])
+                    idx = active[stop]
+                    hits[idx] += counts[idx]<=k[idx]
+                    if done==r:
+                        complete[idx] += 1
+                        equals[idx] += counts[idx]==k[idx]
+                    active = active[~stop]
+            finally:
+                if stream is not None:
+                    stream.close()
         return hits.tolist(),equals.tolist(),complete.tolist(),physical

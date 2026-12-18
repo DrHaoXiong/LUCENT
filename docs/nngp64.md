@@ -28,15 +28,59 @@ original stable ranks. A parallel histogram locates candidate bins, then
 selects the original distances and indices in condensed order. Very large
 candidate sets fall back to the existing rank selector.
 
+For at least 8,192 distinct sites, the sampler selects all predecessors in
+seed order first. It then packs the fixed graph in a spatially local
+topological order. Each site keeps its original predecessors, summation
+order, coordinates and innovations. The packing changes internal row
+indices. Compare graphs by site identity after undoing the storage
+permutation. For pools over 1,024 receivers with up to 128 full-section
+count levels, eligible batches of eight fields use a lookup table for
+rank scoring. Ambiguous bins still take the exact cutoff search.
+
 Groups are processed in receiver order. Workers share the current geometry,
 predecessors and cached weights. Each worker owns its mutable fit, rank
 and quadrature buffers. Native likelihood kernels run without nested OpenMP
-in this mode. The coordinator generates observed innovations in their
-original sequence. Outer random streams use the global draw index, independent
+in this mode. Each observed contrast has its own original random stream.
+With multiple workers and at least min(workers, 4) active contrasts, workers
+process independent streams concurrently. Otherwise the coordinator generates
+the batches in order. Each stream has one producer and an independent
+checkpoint. Outer random streams use the global draw index, independent
 of worker assignment. Results retire in index order. At a change in the
 active contrast set, pending computations for the previous set are discarded
 or replayed with the remaining contrasts. Only the stopped prefix affects
 the reported result. The block-size argument is an upper bound.
+
+With at least 8,192 receivers, an inner budget of at least 4,096 draws and
+at least three workers, idle workers can help finish a long spatial
+simulation after outer submissions stop.
+Once a single contrast remains and at least 1,024 inner draws have been
+processed, the outer worker may assign projection and scoring batches to
+two to four helpers from the same worker pool. It generates the innovations
+in order and consumes scores at the original batch boundaries. A stop can
+discard speculative work from the same private stream. No extra pool is
+created. Physical work counts can therefore vary with scheduling.
+
+## Native builds and worker memory
+
+Compiled kernels are cached in `$XDG_CACHE_HOME/lucent-kernels` (by default
+`~/.cache/lucent-kernels`). Set `LUCENT_KERNEL_CACHE` to a private directory
+you trust or to `off` to compile on every run. Cached libraries contain
+executable code. Never use a directory writable by other users. Each session
+loads its own copies. The key includes kernel sources, build mode, compiler
+identity and platform. This cache stores no data, fitted models or draws.
+Use `LUCENT_KERNEL_CACHE=off` to include compilation in a cold benchmark.
+
+NNGP64 workers reuse private fit scratch space and temporary projection
+buffers. From 8,192 receivers, full 64-draw spatial batches can reuse
+innovation storage within a group once scoring finishes. These buffers can
+remain allocated until the group ends. For eligible single contrasts on
+distinct sites, the scorer restores 128 rows at a time, adds independent
+noise in float64 and retains one byte per site and draw until ranks are
+known. It accumulates scores in the original receiver order. Standalone
+projections retain independent outputs. Eligible sparse groups are scored directly
+in receiver order. Other shapes and unsupported tail batches use the
+existing dense path. NNGP64 and multiprocess dense batches build kernels
+without OpenMP to avoid nested worker pools. BLAS settings remain separate.
 
 ## Interpreting rows
 

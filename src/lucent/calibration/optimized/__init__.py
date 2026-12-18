@@ -1,5 +1,6 @@
 """Grouped two-stage RC1 calibration on Linux x86-64 with AVX2 and glibc."""
 from contextlib import contextmanager
+from functools import partial
 import ctypes as ct
 import platform
 from pathlib import Path
@@ -13,7 +14,7 @@ from ..backend import CPUBackend
 from ..copula import CountGeometry, GRID_FRACTIONS, GRID_RANGES
 from ..geometry import LazyGeometryModel
 from . import field_kernel
-from .fit import Moments, Prepared, capsule, make_fit, make_probability
+from .fit import EmpiricalPairs, Moments, Prepared, capsule, make_fit, make_probability
 from .sequential import two_stage
 from .sequential_family import adjust_family
 from .batch import calibrate_batch
@@ -56,15 +57,20 @@ class _Session:
             bind = _function(lib, "bind_special", [ptr, ptr])
             bind(capsule("__pyx_fuse_1ndtr", "double (double, int __pyx_skip_dispatch)"),
                  capsule("owens_t", "double (double, double, int __pyx_skip_dispatch)"))
-        self.row_bounds = _function(self.bounds, "row_bounds", [integer]*3+[ptr]*10+[integer], integer)
-        grid = _function(self.grid, "adaptive_rectangles", [integer]*3+[ptr]*4)
+        self._bounds = _function(self.bounds, "row_bounds", [ptr]+[integer]*3+[ptr]*10+[integer], integer)
+        self.row_bounds = partial(self._bounds, None)
+        self.empirical_bounds = _function(
+            self.bounds, "empirical_bounds", [ptr]+[integer]*3+[ptr]*10, integer
+        )
+        self._grid = _function(self.grid, "adaptive_rectangles", [ptr]+[integer]*3+[ptr]*4)
         abi = [integer]*4+[ptr]*9
         _function(self.quad, "moment_integrate", [ptr]+abi)
         _function(self.quad, "create_ctx", [], ptr)
+        _function(self.quad, "fit_scratch", [ptr], ptr)
         _function(self.quad, "free_ctx", [ptr])
         _function(self.quad, "context_stats", [ptr, ptr])
         direct = _function(self.quad, "integrate", abi)
-        self.direct = SimpleNamespace(rectangles=grid, integrate=direct)
+        self.direct = SimpleNamespace(rectangles=partial(self._grid, None), integrate=direct)
         self.grid_prob = make_probability(self.direct)
 
     def calibrate_group(self, data, section, receptor, receiver_label, hypotheses, *,
@@ -97,7 +103,6 @@ class _Session:
         self._release_geometry()
         model = LazyGeometryModel(xy, GRID_FRACTIONS, GRID_RANGES)
         if getattr(self, "sampler", None) == "nngp64":
-            from functools import partial
             from .nngp import NNGP64, select_pairs
             geometry = CountGeometry(xy, model, pair_selector=partial(select_pairs, self.nngp, self.workers))
             geometry.nngp_sampler = NNGP64(model, self.nngp, self.workers)
@@ -133,16 +138,30 @@ class _Session:
                              large_pool_blas_threads=large_pool_blas_threads, sampler=self.sampler)
         moments = Moments(self.quad)
         try:
-            high = Prepared(geometry.n, self.direct, moments)
+            scratch = self.quad.fit_scratch(moments.ctx)
+            direct = SimpleNamespace(rectangles=partial(self._grid, scratch),
+                                     integrate=self.direct.integrate)
+            high = Prepared(geometry.n, direct, moments)
             def probability(func, al, ah, bl, bh, rho, order=None):
                 if order is None:
-                    return self.grid_prob(func, al, ah, bl, bh, rho)
+                    return high.base(func, al, ah, bl, bh, rho)
                 return high(func, al, ah, bl, bh, rho, order)
             backend.probability = probability
-            fit = make_fit(self.row_bounds, dict(fits=0, evaluated=0, rechecks=0))
+            workspace = None
+            if geometry.distinct_pair_layout is not None:
+                workspace = EmpiricalPairs(
+                    len(geometry.pairs), partial(self.empirical_bounds, scratch), direct.rectangles, high
+                )
+            fit = make_fit(partial(self._bounds, scratch), dict(fits=0, evaluated=0, rechecks=0),
+                           workspace=workspace)
             backend.fit = fit.__get__(backend)
-            fields = field_kernel.FieldKernel(self.fields, CPUBackend.project, values, outside,
-                                               small_first=n_contrasts == 1)
+            project = CPUBackend.project
+            buffers = None
+            if self.sampler == "nngp64" and geometry.n >= 8192:
+                buffers = []
+                project = partial(project, workspace=buffers)
+            fields = field_kernel.FieldKernel(self.fields, project, values, outside,
+                                               small_first=n_contrasts == 1, buffers=buffers)
             yield backend, fields
         finally:
             # The instance-bound native fit otherwise keeps its own backend
@@ -163,14 +182,23 @@ def _kernel_directory():
         yield Path(directory)
 
 
-def _compile_kernels(directory, *, nngp=False):
-    # Keep parallelism at one level for the shared-memory NNGP scheduler.
+def _compile_kernels(directory, *, nngp=False, multiprocess=False):
+    from .native_cache import cached_build
+
+    openmp = not (nngp or multiprocess)
+    names = ["grid", "bounds", "quadrature", "layer4"]
     if nngp:
-        _compile_library(directory, "nngp", openmp=False)
-    _compile_library(directory, "grid", openmp=not nngp)
-    _compile_library(directory, "bounds", openmp=not nngp)
-    _compile_library(directory, "quadrature", vector=True, openmp=not nngp)
-    field_kernel.build(directory)
+        names.append("nngp")
+
+    def compile_all():
+        if nngp:
+            _compile_library(directory, "nngp", openmp=False)
+        _compile_library(directory, "grid", openmp=openmp)
+        _compile_library(directory, "bounds", openmp=openmp)
+        _compile_library(directory, "quadrature", vector=True, openmp=openmp)
+        field_kernel.build(directory)
+
+    cached_build(directory, names, openmp, compile_all)
 
 
 @contextmanager

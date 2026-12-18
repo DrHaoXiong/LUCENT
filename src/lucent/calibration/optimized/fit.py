@@ -97,7 +97,40 @@ class Prepared:
         return out
 
 
-def make_fit(bounds,counters,tighten=False):
+class EmpiricalPairs:
+    """Per-worker scratch for a fixed pair layout and a small count support."""
+
+    def __init__(self, pair_count, bounds, rectangles, verifier):
+        self.bounds = bounds
+        self.rectangles = rectangles
+        self.verifier = verifier
+        # Filled by empirical_bounds on every fit, including the observed fit.
+        self.packed = np.empty((12, pair_count))
+        self.span = np.empty(pair_count, dtype=np.int64)
+        self.grid_args = ptr(self.packed[0]), ptr(self.packed[4])
+        self.check_args = tuple(map(ptr, self.packed[8:]))
+        self.outputs = ptr(self.packed), ptr(self.span)
+
+    def probabilities(self, rho, cumulative, check):
+        out = np.empty_like(rho)
+        if check:
+            # Nonempty count categories are already ordered, unique intervals.
+            # Use their labels as indices, preserving the original node formula.
+            v = self.verifier
+            nodes = ndtri(cumulative[:-1, None] + np.diff(cumulative)[:, None] * v.u)
+            v.vector.integrate(*rho.shape, 256, 1, ptr(self.span), ptr(nodes),
+                               ptr(v.w), *self.check_args, ptr(rho), ptr(out))
+            if np.isfinite(out).all() and out.min() > 0:
+                return out
+        else:
+            self.rectangles(*rho.shape, 1, *self.grid_args, ptr(rho), ptr(out))
+            if np.isfinite(out).all() and out.min() >= 1e-10:
+                return out
+        # Preserve generic handling of rare tails and invalid probabilities.
+        return None
+
+
+def make_fit(bounds,counters,tighten=False, *, workspace=None):
     def fit(self,raw):
         start=time.perf_counter()
         self.fits+=1
@@ -114,8 +147,6 @@ def make_fit(bounds,counters,tighten=False):
         else:
             i, j, w, rho = fixed
             left, right = labels[i], labels[j]
-        args=[cumulative[left][None,:],cumulative[left+1][None,:],
-              cumulative[right][None,:],cumulative[right+1][None,:]]
         lo=np.empty(len(rho));hi=np.empty_like(lo)
         if tighten:
             half=.25*np.diff(cumulative)
@@ -124,8 +155,15 @@ def make_fit(bounds,counters,tighten=False):
         else:
             inner_l=inner_u=cumulative
         z=ndtri(cumulative)
-        ok=bounds(*rho.shape,n,*map(ptr,(z,cumulative,left,right,w,rho,lo,hi,
-                                             inner_l,inner_u)),int(tighten))
+        inputs=tuple(map(ptr,(z,cumulative,left,right,w,rho,lo,hi)))
+        pairs = workspace if fixed is not None and n <= 64 and not tighten else None
+        if pairs is not None and len(pairs.span) == rho.shape[1]:
+            ok = pairs.bounds(*rho.shape, n, *inputs, *pairs.outputs)
+            if not ok:
+                pairs = None
+        else:
+            pairs = None
+            ok=bounds(*rho.shape,n,*inputs,ptr(inner_l),ptr(inner_u),int(tighten))
         all_ids=np.arange(len(rho))
         keep=layout=all_ids
         if ok:
@@ -136,8 +174,24 @@ def make_fit(bounds,counters,tighten=False):
                 layout=np.flatnonzero(possible | open_lower)
                 # If a tail row is competitive, preserve the quadrature batch as well.
                 keep=layout if np.any(possible & open_lower) else candidates
+        args = None
+
+        def probabilities(ids, check=False):
+            nonlocal args
+            selected = rho[ids]
+            if pairs is not None:
+                out = pairs.probabilities(selected, cumulative, check)
+                if out is not None:
+                    return out
+            if args is None:
+                args = (cumulative[left][None,:], cumulative[left+1][None,:],
+                        cumulative[right][None,:], cumulative[right+1][None,:])
+            if check:
+                return self.probability(rectangle, *args, selected, 256)
+            return self.probability(fast_rectangle, *args, selected)
+
         def evaluate(ids, layout=None):
-            logs = np.log(self.probability(fast_rectangle,*args,rho[ids]))
+            logs = np.log(probabilities(ids))
             if layout is None or len(layout) == len(ids):
                 return logs@w
             # A BLAS reduction can round differently when the row count changes.
@@ -156,7 +210,7 @@ def make_fit(bounds,counters,tighten=False):
             best=np.argsort(-ll,kind="stable")[:2]
         counters["evaluated"]+=len(keep)
         counters["fits"]+=1
-        check=np.log(self.probability(rectangle,*args,rho[best],256))@w
+        check=np.log(probabilities(best, check=True))@w
         drift=np.abs(check-ll[best])
         gap=ll[best[0]]-ll[best[1]]
         if drift.max()>.02 or best[np.argmax(check)]!=best[0] or gap<1.e-7:

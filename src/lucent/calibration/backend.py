@@ -31,13 +31,13 @@ class CPUBackend(ThreadedBackend):
         self.split_innovations = sampler != "eigen"
         super().__init__(geom,threads);self.spectral={}
         self.projection_threads = 1 if geom.n <= 768 else large_pool_blas_threads
-    def project(self,fit,eps):
+    def project(self,fit,eps,*,workspace=None):
         index=fit['shape'];shape=self.geom.model.shapes[index]
         if self.nngp is not None:
             self.generated += eps.shape[1]
             if shape.group:
                 self.spatial += eps.shape[1]
-                return self.nngp.project(shape, eps)
+                return self.nngp.project(shape, eps, workspace=workspace)
             return eps
         if shape.group==0:z=eps
         elif self.cuda is not None:

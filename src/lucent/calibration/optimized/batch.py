@@ -226,7 +226,7 @@ def calibrate_batch(section_path, section, groups, *, workers=1, large_pool_blas
             workers, mp_context=ctx, initializer=_initialize,
             initargs=(section_path, section, groups, large_pool_blas_threads, sampler, directory, ready)) as pool:
         # Overlap compilation in the parent with interpreter startup and section I/O.
-        build = compiler.submit(_compile_kernels, directory)
+        build = compiler.submit(_compile_kernels, directory, multiprocess=True)
         try:
             completed = [pool.submit(_complete, key, shallow, deep, target, cutoff) for key in bulk]
             tasks = {pool.submit(_screen, key, shallow, deep, target, cutoff, block_size): key

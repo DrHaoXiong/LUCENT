@@ -18,8 +18,12 @@ def load(directory):
     i, d, p = ct.c_int, ct.c_double, ct.c_void_p
     lib.factor.argtypes = [i, i, i, d, p, p, p, p]
     lib.factor.restype = i
+    lib.execution_order.argtypes = [i, i, p, p, p]
+    lib.execution_order.restype = i
     lib.apply.argtypes = [i, i, i, p, p, p, p]
     lib.apply.restype = None
+    lib.project_fields.argtypes = [i]*4 + [p]*7 + [d, d, p, p]
+    lib.project_fields.restype = None
     lib.scan.argtypes = [i, i, i, i, d, p, p, p, ct.c_int64, p, p]
     lib.scan.restype = ct.c_int64
     return lib
@@ -127,6 +131,24 @@ def predecessors(xy, m, workers):
     return out
 
 
+def _local_order(lib, xy, ids):
+    """Topologically reorder the fixed graph using Morton-ordered DFS roots."""
+    n, m = ids.shape
+    # Coordinate quantization is only a traversal hint. Selection and the
+    # conditional solves use the original coordinates at full precision.
+    span = np.ptp(xy, axis=0)
+    if not np.isfinite(span).all():
+        return np.arange(n, dtype=np.int32)
+    z = ((xy - xy.min(axis=0)) / np.where(span > 0, span, 1) * 65535).astype(np.uint32)
+    for shift, mask in ((8, 0x00FF00FF), (4, 0x0F0F0F0F), (2, 0x33333333), (1, 0x55555555)):
+        z = (z | (z << shift)) & np.uint32(mask)
+    roots = np.argsort(z[:, 0] | (z[:, 1] << 1), kind="stable").astype(np.int32)
+    order = np.empty(n, dtype=np.int32)
+    if lib.execution_order(n, m, ptr(ids), ptr(roots), ptr(order)):
+        raise ArithmeticError("Invalid NNGP64 execution order")
+    return order
+
+
 class NNGP64:
     """Cache per-range conditional means and deviations for one receiver pool."""
 
@@ -137,9 +159,20 @@ class NNGP64:
         if n < 2 or n >= 2**30:
             raise ValueError("NNGP64 requires 2 to 2**30 - 1 distinct sites")
         self.order = np.random.default_rng(ORDER_SEED).permutation(n)
-        self.restore = np.argsort(self.order)
         self.xy = np.ascontiguousarray(xy[self.order], dtype=np.float64)
         self.ids = predecessors(self.xy, min(n - 1, NEIGHBORS), min(workers, 16))
+        if n >= 8192:
+            # Select neighbors ONCE in seed order. Change only storage and
+            # execution order, including the innovation gather/restore maps.
+            layout = _local_order(lib, self.xy, self.ids)
+            inverse = np.empty(n, dtype=np.int32)
+            inverse[layout] = np.arange(n, dtype=np.int32)
+            self.order = self.order[layout]
+            self.xy = self.xy[layout]
+            self.ids = self.ids[layout]
+            m = self.ids.shape[1]
+            self.ids[m:] = inverse[self.ids[m:]]
+        self.restore = np.argsort(self.order)
         self.factors = {}
         self.lock = Lock()
 
@@ -177,12 +210,41 @@ class NNGP64:
                 raise ArithmeticError("Invalid NNGP64 conditional moments")
             self.factors[shape.group] = (b, sd)
 
-    def project(self, shape, eps):
+    def project(self, shape, eps, *, workspace=None, _packed=False):
+        """Return projected fields, or private work and code storage for tiled scoring."""
         n = self.model.n
         if eps.ndim != 2 or eps.shape[0] != 2 * n or not 0 < eps.shape[1] < 2**31:
             raise ValueError("NNGP64 requires two innovations per site")
+        if _packed and (self.inverse is not None or workspace is None or n < 8192
+                        or eps.shape[1] > 64 or eps.shape[1] % 8 or eps.dtype != np.float64
+                        or not eps.flags.f_contiguous or not eps.flags.aligned):
+            raise ValueError("Invalid packed scoring batch")
         self.prepare(shape)
         b, sd = self.factors[shape.group]
+        if (eps.dtype == np.float64 and eps.flags.f_contiguous and eps.flags.aligned
+                and n < 2**31):
+            # Allocate privately per call. The same geometry is shared by workers.
+            w = eps.shape[1]
+            # Only immediate scoring may borrow scratch. Public projections
+            # must stay valid after subsequent calls on this worker.
+            if workspace is not None and n >= 8192 and w <= 64:
+                length = len(self.xy)*w + (n*w//8 if _packed else n*w)
+                if not workspace or workspace[0].size < length:
+                    workspace[:] = [np.empty(length)]
+                work = workspace[0][:len(self.xy)*w].reshape(-1, w)
+                tail = workspace[0][len(self.xy)*w:length]
+                out = tail.view(np.uint8) if _packed else tail.reshape(n, w)
+            else:
+                work = np.empty((len(self.xy), w))
+                out = np.empty((n, w))
+            self.lib.project_fields(
+                n, *self.ids.shape, w, ptr(self.ids), ptr(b), ptr(sd),
+                ptr(self.restore), None if self.first is None else ptr(self.first),
+                None if self.inverse is None else ptr(self.inverse),
+                ptr(eps), np.sqrt(shape.fraction),
+                np.sqrt(1 - shape.fraction), ptr(work), None if _packed else ptr(out),
+            )
+            return (work, out) if _packed else out
         gather = self.order if self.first is None else self.first[self.order]
         y = np.ascontiguousarray(eps[gather], dtype=np.float64)
         self.lib.apply(

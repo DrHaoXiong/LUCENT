@@ -1,5 +1,6 @@
 /* Bounded Hermite expansions on the unchanged Eq. 12 probability grid. */
 #include "cached_corners.h"
+#include "scratch.h"
 #include <stdlib.h>
 
 enum { MAX_ORDER=96, CACHE_SIZE=512 };
@@ -30,15 +31,14 @@ static double evaluate(const double *term,int k,double r,double r8) {
     return out;
 }
 
-void adaptive_rectangles(int rows,int n,int threads,const double *z,const double *cdf,
+void adaptive_rectangles(FitScratch *scratch,int rows,int n,int threads,const double *z,const double *cdf,
                          const double *rho,double *result) {
     CategoryKey seen[CACHE_SIZE]={0};
-    Polynomial *poly=malloc((size_t)n*sizeof(*poly));
-    int *index=malloc((size_t)n*sizeof(*index));
-    if(!poly || !index) {
-        free(poly);free(index);
+    Polynomial *poly=fit_reserve(scratch,(size_t)n*(sizeof(*poly)+sizeof(int)));
+    if(!poly) {
         cached_rectangles(rows,n,threads,z,cdf,rho,result);return;
     }
+    int *index=(int *)(poly+n);
     double roots[MAX_ORDER];
     for(int k=0;k<MAX_ORDER;++k) roots[k]=sqrt((double)k);
     int count=0;
@@ -102,5 +102,5 @@ void adaptive_rectangles(int rows,int n,int threads,const double *z,const double
 #endif
         }
     }
-    free(index);free(poly);
+    if (!scratch) free(poly);
 }
