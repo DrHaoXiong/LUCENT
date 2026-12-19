@@ -232,16 +232,22 @@ See [NNGP64 implementation, reporting and restart guidance](docs/nngp64.md).
 
 ### Scaling check with 100,000 receiver locations
 
-A single technical query completed all three stages above in **4 h 53 min**
-with **4.64 GiB peak process RSS** on an Intel Core i9-10980XE using 16 CPU
-threads under WSL2. The run generated 5,257,468 spatial fields and performed
+With [R8 (067b304)](https://github.com/DrHaoXiong/LUCENT/commit/067b3046b87b846149eb519eb659598dff97aa6d),
+one cold-start NNGP64 query completed all three stages in **1 h 00 min 05 s**
+with **4.23 GiB peak process RSS** on an Intel Core i9-10980XE using 16 CPU
+threads under WSL2. The run generated 5,257,980 spatial fields and performed
 60,942 outer refits. The fitted spatial fraction was 0.90.
 
-| Stage | Outer draws | Spatial fields generated | Stage time |
-| --- | ---: | ---: | ---: |
-| Screen | 1,999 | 34,047 | 1 min 51 s |
-| Deep | 19,999 | 455,749 | 28 min 10 s |
-| Ultra | 99,999 | 4,767,672 | 4 h 22 min 30 s |
+| Stage | Outer draws | Spatial fields generated | Stage time (s) | p |
+| --- | ---: | ---: | ---: | ---: |
+| Screen | 1,999 | 34,047 | 28.23 | 0.004 |
+| Deep | 19,999 | 456,069 | 351.54 | 0.0001 |
+| Ultra | 99,999 | 4,767,864 | 3,188.58 | 0.00007 |
+
+Total elapsed time was 3,605.41 s, including 37.06 s outside the three stages.
+With the same inputs, simulation budgets and CPU affinity, the original run
+took 17,585.59 s (4.88-fold speedup, one run per implementation). Scores,
+outer hit indices, stopping counts and p values matched at every stage.
 
 The benchmark pooled 50,000 distinct receiver locations from each of two
 SEA-AD MTG MERFISH sections. All 126,493 cells contributed to pooled ranks.
@@ -253,4 +259,4 @@ The cold run used a monotonic timer from script startup through result writing,
 including input loading, native compilation, geometry preparation and checkpoint
 writes. Data preparation and graph construction preceded timing. This is one
 query on one machine. Whole-family runtime depends on receiver groups, spatial
-fits and how many hypotheses advance. Ultra accounted for about 90% of this run.
+fits and how many hypotheses advance. Ultra accounted for about 88% of this run.
