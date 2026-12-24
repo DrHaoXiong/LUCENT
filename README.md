@@ -1,7 +1,7 @@
 # LUCENT
 
 [![bioRxiv](https://img.shields.io/badge/bioRxiv-2026.12.17.773848-b31b1b)](https://www.biorxiv.org/content/10.64898/2026.12.17.773848v1)
-[![Zenodo DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25295626.svg)](https://doi.org/10.5281/zenodo.25295626)
+[![Zenodo DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25603097.svg)](https://doi.org/10.5281/zenodo.25603097)
 
 **Locus-traceable and Uncertainty-calibrated Cell–cell communication Evidence in Native Tissue**
 
@@ -10,6 +10,8 @@ LUCENT connects trait-associated loci to ligand–receptor channels and ordered 
 For large receiver pools, see [parallel NNGP64 sampling](#optional-parallel-nngp64-sampling-for-large-pools) and the [100,000-location benchmark](#scaling-check-with-100000-receiver-locations).
 
 ## Install
+
+Release [v0.2.0](https://github.com/DrHaoXiong/LUCENT/releases/tag/v0.2.0) includes the [multi-sample workflow](docs/workflow.md) and R8 acceleration. The [original bioRxiv v1 archive](https://doi.org/10.5281/zenodo.25295626) preserves the earlier software snapshot.
 
 Python 3.11 or later:
 
@@ -125,7 +127,7 @@ Paper-specific benchmarks, figure scripts and research datasets belong to the ac
 
 ## Reproducibility and archived data
 
-The [Zenodo archive](https://doi.org/10.5281/zenodo.25295626) contains [the archived software](https://github.com/DrHaoXiong/LUCENT/tree/19e08290875b11835d73b787f1befdbaa44c0310), selected GWAS and spatial inputs, the CAD tutorial and supplementary results. To restore split archives, download their numbered parts with `restore_archives.py` and `SHA256SUMS.txt` and run `python restore_archives.py` (Python 3.11 or later). See the archived README for source terms and verification instructions.
+The [Zenodo archive](https://doi.org/10.5281/zenodo.25603097) contains [the archived software](https://github.com/DrHaoXiong/LUCENT/tree/v0.2.0), selected GWAS and spatial inputs, the CAD tutorial and supplementary results. To restore split archives, download their numbered parts with `restore_archives.py` and `SHA256SUMS.txt` and run `python restore_archives.py` (Python 3.11 or later). See the archived README for source terms and verification instructions.
 
 ## Citation
 
@@ -133,7 +135,7 @@ For the method, please cite the [bioRxiv preprint](https://www.biorxiv.org/conte
 
 Xiong H, Lv Y, Wang X, Zhong L, Yang S, Yan J, Wu Z. Tracing genetic risk loci to spatially resolved ligand-receptor hypotheses. *bioRxiv* (2026). https://doi.org/10.64898/2026.12.17.773848
 
-For the archived data and software, cite Xiong, H. (2026). LUCENT — Data and software for "Tracing genetic risk loci to spatially resolved ligand–receptor hypotheses". Zenodo. https://doi.org/10.5281/zenodo.25295626
+For the archived data and software, cite Xiong, H. (2026). LUCENT — Data and software for "Tracing genetic risk loci to spatially resolved ligand–receptor hypotheses". Zenodo. https://doi.org/10.5281/zenodo.25603097
 
 ## License
 
