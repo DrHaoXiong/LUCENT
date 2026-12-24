@@ -1,6 +1,6 @@
 cff-version: 1.2.0
 message: >-
-  If you use LUCENT, please cite the software using the metadata below.
+  If you use the LUCENT method, please cite the bioRxiv preprint below.
   For the archived data and software, cite https://doi.org/10.5281/zenodo.25295626.
 title: "LUCENT: Locus-traceable and Uncertainty-calibrated Cell–cell communication Evidence in Native Tissue"
 type: software
@@ -9,6 +9,28 @@ authors:
 version: 0.1.0
 license: MIT
 repository-code: https://github.com/DrHaoXiong/LUCENT
+preferred-citation:
+  type: article
+  title: "Tracing genetic risk loci to spatially resolved ligand-receptor hypotheses"
+  authors:
+    - family-names: Xiong
+      given-names: Hao
+    - family-names: Lv
+      given-names: Yuxin
+    - family-names: Wang
+      given-names: Xuan
+    - family-names: Zhong
+      given-names: Li
+    - family-names: Yang
+      given-names: Shuanghe
+    - family-names: Yan
+      given-names: Jing
+    - family-names: Wu
+      given-names: Zhengzheng
+  journal: bioRxiv
+  year: 2026
+  doi: "10.64898/2026.12.17.773848"
+  url: "https://www.biorxiv.org/content/10.64898/2026.12.17.773848v1"
 references:
   - type: data
     title: 'LUCENT — Data and software for "Tracing genetic risk loci to spatially resolved ligand–receptor hypotheses"'
