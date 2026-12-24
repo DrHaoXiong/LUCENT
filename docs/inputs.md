@@ -20,6 +20,12 @@ Core mapping retains gene-body overlaps and links within the configured distance
 
 ## Spatial input
 
+For direct H5AD input or an NPZ without edges, see
+[project initialization](workflow.md#initialize-a-project). `lucent run`
+can select the measured endpoints from the genetic ledger and construct
+the directed graph before any regional scoring. The lower-level `test`
+and `batch` commands expect the complete NPZ format below.
+
 `section.npz` contains these arrays, loadable without pickle:
 
 | Array | Shape | Meaning |
@@ -69,6 +75,10 @@ result = test_hypothesis(
 The lower-level `lucent.calibration.calibrate_count_reference` accepts a complete receiver count vector, centered contrast, full-section count categories, outside-pool histogram and count backend. It retains the paper implementation's numerical metadata, including the internal implementation identifier `RC1`.
 
 ## Reports
+
+The [project workflow](workflow.md) prepares the bundle automatically. The
+following schema also supports direct import of externally assembled evidence
+using `lucent report`.
 
 The report bundle has five sections: `metadata`, `units` (channel–context results), `genetic_links`, `donor_evidence` and `sections` (coordinates, labels, edges and expression). `examples/synthetic.py` constructs a complete minimal bundle. The exporter validates cross-references and preserves supplied association and cross-sample results. Exported reports work offline and include downloadable JSON/TSV tables and an output hash manifest.
 

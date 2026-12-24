@@ -1,0 +1,4 @@
+section_id	donor_id	role	spatial
+S1	D1	source	source.npz
+S2	D2	target	target1.npz
+S3	D3	target	target2.npz

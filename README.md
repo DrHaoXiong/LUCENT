@@ -34,6 +34,50 @@ The spatial toolbar exports **SVG**, **PDF** and **PNG**. SVG retains editable v
 
 ## Use your data
 
+### Start from annotated H5AD files
+
+Put your qualified genetic inputs and QC-passed sections in a study directory.
+With one independent donor per file, the following example uses a source named
+`S1.h5ad`, cell labels in `obs["region"]` and raw counts in `layers["counts"]`.
+
+```bash
+python -m pip install '.[h5ad]'
+lucent init --input study --out project --trait CAD --build GRCh37 \
+  --source S1 --one-section-per-donor --label-key region --layer counts --k 8
+lucent run project/project.toml --plan --out preview
+lucent run project/project.toml --out results
+```
+
+Review the generated sample sheet before calibration. For a combined file,
+use `--section-key sample` to build each graph within a single section.
+If section and donor IDs differ, provide a sample sheet with the verified
+relationships. See [input discovery and preflight](docs/workflow.md#initialize-a-project)
+for naming conventions, raw layers, gene ID matching and saved graphs.
+
+### Whole-section scan and matched targets
+
+On Linux x86-64 or WSL2 with AVX2, GCC and OpenMP, `lucent run` reads a project
+file and a section manifest. It generates the provenance ledger, enumerates the
+full source family, runs grouped calibration, adjusts across the entire family
+and tracks frozen candidates in independent target sections. It assembles and
+checks the offline report automatically. Targets are optional.
+
+Try a small project from the repository root. Its simulation budgets are for
+software checks only.
+
+```bash
+python examples/workflow/make_inputs.py --out outputs/demo
+lucent run outputs/demo/project.toml --plan --out outputs/plan
+lucent run outputs/demo/project.toml --out outputs/study
+```
+
+Open `outputs/study/report/index.html`. See the [workflow guide](docs/workflow.md)
+for prepared inputs, target matching, statistical denominators, sampler choices
+and source reuse. The default source analysis uses screening and deep stages.
+Use a new destination for each run.
+
+### Individual hypotheses and custom analyses
+
 1. Prepare GWAS variants that pass the chosen QC and locus/LD qualification rules, gene coordinates on the same assembly, and a direct ligand–receptor catalogue.
 2. Construct the genetic ledger:
 
@@ -138,7 +182,7 @@ the seed to reproduce a run.
 
 ## Grouped two-stage calibration
 
-The optional Python API builds the four optimized RC1 kernels and routines on x86-64 Linux or WSL2. Install GCC with OpenMP and glibc development libraries on an AVX2-capable CPU. The standard CLI uses the fixed-budget reference implementation.
+The grouped Python API and the `run` and `batch` commands build the four optimized RC1 kernels and routines on x86-64 Linux or WSL2. Install GCC with OpenMP and glibc development libraries on an AVX2-capable CPU. The single-hypothesis `test` command uses the fixed-budget reference implementation.
 
 This example takes a whole-section NPZ in the [input format](docs/inputs.md). Replace the example names with positive hypotheses from your section. Open one session per worker and reuse it across receiver groups.
 

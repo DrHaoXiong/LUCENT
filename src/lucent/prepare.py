@@ -6,6 +6,23 @@ import numpy as np
 from .spatial import SpatialData
 
 
+def read_directed_graph(graph_path, unit_ids):
+    """Load an existing graph with explicit observation-order validation."""
+    with np.load(graph_path, allow_pickle=False) as graph:
+        if 'unit_ids' not in graph:
+            raise ValueError('graph must include unit_ids in section order')
+        graph_ids = np.asarray(graph['unit_ids'], dtype=str)
+        if not np.array_equal(unit_ids, graph_ids):
+            raise ValueError('graph unit_ids do not match section observation order')
+        if 'sender' in graph and 'receiver' in graph:
+            sender, receiver = graph['sender'], graph['receiver']
+        elif 'sender_index' in graph and 'receiver_index' in graph:
+            sender, receiver = graph['sender_index'], graph['receiver_index']
+        else:
+            raise ValueError('graph requires sender/receiver indices')
+    return sender, receiver
+
+
 def prepare_h5ad_section(h5ad_path, genes, graph_path, output, *,
                          label_key, coordinates_key='spatial', layer=None, anatomy_key=None,
                          depth_key=None, composition_key=None, coordinates_um_key=None):
@@ -45,18 +62,7 @@ def prepare_h5ad_section(h5ad_path, genes, graph_path, output, *,
             raise ValueError('coordinate key is absent from H5AD obsm')
         if layer is not None and layer not in a.layers:
             raise ValueError('requested raw-count layer is absent from H5AD')
-        with np.load(graph_path, allow_pickle=False) as graph:
-            if 'unit_ids' not in graph:
-                raise ValueError('graph must include unit_ids in H5AD order')
-            graph_ids = np.asarray(graph['unit_ids'], dtype=str)
-            if not np.array_equal(unit_ids, graph_ids):
-                raise ValueError('graph unit_ids do not match H5AD observation order')
-            if 'sender' in graph and 'receiver' in graph:
-                sender, receiver = graph['sender'], graph['receiver']
-            elif 'sender_index' in graph and 'receiver_index' in graph:
-                sender, receiver = graph['sender_index'], graph['receiver_index']
-            else:
-                raise ValueError('graph requires sender/receiver indices')
+        sender, receiver = read_directed_graph(graph_path, unit_ids)
         subset = a[:, genes]
         counts = subset.X if layer is None else subset.layers[layer]
         counts = counts.toarray() if hasattr(counts, 'toarray') else np.asarray(counts)
