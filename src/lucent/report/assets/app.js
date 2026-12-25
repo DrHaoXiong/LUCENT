@@ -137,7 +137,17 @@
   }
   const sectionEvidence = metadata => /^(single_embryo_section|paired_embryo_sections)$/.test(metadata.analysis_scope || '');
   const replicateLabel = metadata => metadata.replicate_label || 'Donor';
-  const logic = { finite, probability, resultFor, evaluable, unavailableStatus, adjustment, missingLabel, displayStatus, formatNumber, gwasProbabilityDisplay, evidencePass, geneticSearchIndex, filterUnits, sortUnits, pColor, orientedEdges, tsvCell, familySize, unitsTSV, fitScaleForBounds, resizedView, pointKindInfo, savedDiagnostic, sectionEvidence, replicateLabel };
+  // A candidate result belongs on its source map only. Donor aggregates
+  // and counts of sections cannot identify the result for an individual map.
+  function sectionResult(report, unit, version, section) {
+    if (!unit || !section || section.context !== unit.context) return null;
+    const row = report.donor_evidence.find(e => e.unit_id === unit.unit_id &&
+      e.version === version && e.donor_id === section.donor_id);
+    if (row) return Array.isArray(row.sections) && row.sections.length === 1 &&
+      row.sections[0] === section.id ? row : null;
+    return section.id === report.metadata.default_section_id ? resultFor(unit, version) : null;
+  }
+  const logic = { finite, probability, resultFor, sectionResult, evaluable, unavailableStatus, adjustment, missingLabel, displayStatus, formatNumber, gwasProbabilityDisplay, evidencePass, geneticSearchIndex, filterUnits, sortUnits, pColor, orientedEdges, tsvCell, familySize, unitsTSV, fitScaleForBounds, resizedView, pointKindInfo, savedDiagnostic, sectionEvidence, replicateLabel };
   root.LUCENT_LOGIC = logic;
   if (typeof module === 'object' && module.exports) module.exports = logic;
   if (typeof document === 'undefined') return;
@@ -344,7 +354,7 @@
     if (!unit) { setText('selected-lr', 'No candidate selected'); setText('selected-states', 'Adjust the filters to browse candidates.'); setText('selected-context', ''); setText('selected-status', ''); empty($('genetics-content')); empty($('donors-content')); return; }
     $('selected-lr').replaceChildren(geneNode(candidateLabel(unit)));
     setText('selected-states', unit.sender_state + ' → ' + unit.receiver_state);
-    setText('selected-context', unit.context);
+    setText('selected-context', report.sections.length > 1 ? 'Candidate context: ' + unit.context : unit.context);
     stats.append(statCell('Coordination score', r && r.score, r, 'score'), statCell(state.version.p_label || 'Spatial association p', r && r.p, r, 'p'));
     setText('selected-status', r ? displayStatus(r.status, r) : 'No result in this version');
     $('selected-status').title = 'Hypothesis ' + unit.unit_id;
@@ -416,18 +426,21 @@
     container.append(node('p', 'small-note', 'Bars: relative score magnitude.'));
   }
 
+  function mapResult() {
+    return sectionResult(report, state.selected, state.version.id, state.sectionMeta);
+  }
   function refreshEdges() {
     state.edges = state.section && state.sectionMeta && state.selected && state.sectionMeta.context === state.selected.context ? orientedEdges(state.section, state.selected) : [];
     requestDraw(); updatePlotSummary();
   }
   function updatePlotSummary() {
     if (!state.section) return;
-    const r = currentResult(), adj = adjustment(state.version);
+    const r = mapResult(), adj = adjustment(state.version);
     const sig = state.highlight && adj.eligible && evaluable(r) && probability(r.q) && r.q < .05;
-    setText('plot-summary', state.edges.length.toLocaleString() + ' matching spatial edges · ' + (evaluable(r) ? 'Candidate p = ' + formatNumber(r.p, 'p') : missingLabel(r) + ' (gray)') + (sig ? '\n' + adj.label + ' < 0.05 · dark outline' : '') + (state.gene ? '\nExpression: ' + state.gene + ' · ' + (state.section.expression_label || state.sectionMeta.expression_label || 'Source values') : ''));
+    setText('plot-summary', state.edges.length.toLocaleString() + ' matching spatial edges · ' + (evaluable(r) ? 'Section p = ' + formatNumber(r.p, 'p') : missingLabel(r) + ' (gray)') + (sig ? '\n' + adj.label + ' < 0.05 · dark outline' : '') + (state.gene ? '\nExpression: ' + state.gene + ' · ' + (state.section.expression_label || state.sectionMeta.expression_label || 'Source values') : ''));
     $('plot-summary').style.whiteSpace = 'pre-line';
     if(state.gene){const summary=$('plot-summary'),prefix=summary.textContent.split('\nExpression: ')[0];summary.replaceChildren(document.createTextNode(prefix+'\nExpression: '),geneNode(state.gene),document.createTextNode(' · '+(state.section.expression_label||state.sectionMeta.expression_label||'Source values')));}
-    $('plot-summary').title = 'Candidate p = ' + exact(r && r.p) + '\nColor domain: 0–6.';
+    $('plot-summary').title = (evaluable(r) ? 'Section p = ' + exact(r.p) : missingLabel(r)) + '\nColor domain: 0–6.';
   }
   function expressionDomain() {
     if (!state.gene || !state.section) return null;
@@ -474,7 +487,7 @@
     const dpr = canvas.width / width;
     ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,width,height); ctx.fillStyle='#ffffff'; ctx.fillRect(0,0,width,height);
     if (!state.section || !state.view) return;
-    const section=state.section, view=state.view, r=currentResult(), adj=adjustment(state.version);
+    const section=state.section, view=state.view, r=mapResult(), adj=adjustment(state.version);
     const highlighted=state.highlight && adj.eligible && evaluable(r) && probability(r.q) && r.q<.05;
     const score=evaluable(r) ? Math.min(6,r.p===0?6:-Math.log10(r.p)) : null;
     const lineWidth=score===null?1:1+score/6*2.5;
@@ -562,8 +575,8 @@
     const g=output.getContext('2d');g.scale(scale,scale);g.fillStyle='#fff';g.fillRect(0,0,w,output.height/scale);g.fillStyle='#245d82';g.font='bold 22px "Times New Roman",Times,serif';g.fillText('LUCENT  /  ',24,34);const titleX=24+g.measureText('LUCENT  /  ').width;canvasGeneText(g,state.selected?candidateLabel(state.selected):'Spatial section',titleX,34,w-titleX-24);
     g.fillStyle='#525d68';g.font='12px "Times New Roman",Times,serif';g.fillText((state.sectionMeta.label||state.sectionMeta.id)+' · '+state.sectionMeta.context+' · '+replicateLabel(metadata)+' '+state.sectionMeta.donor_id+' · '+currentPointKind().description,24,58,w-48);g.fillText('Version: '+state.version.id+' | '+(state.version.label||''),24,79,w-48);
     g.drawImage(canvas,0,header,w,plotHeight);
-    const r=currentResult(),y=header+plotHeight+23;
-    g.fillStyle='#28323c';g.fillText((evaluable(r)?'Candidate-level ':r&&finite(r.p)?'Source placeholder · ':missingLabel(r)+' · ')+(state.version.p_label||'p')+' = '+exact(r&&r.p)+'  |  '+state.edges.length+' matching spatial edges',24,y,w-48);
+    const r=mapResult(),y=header+plotHeight+23;
+    g.fillStyle='#28323c';g.fillText((evaluable(r)?'Section p = '+exact(r.p):'Section p: '+missingLabel(r))+'  |  '+state.edges.length+' matching spatial edges',24,y,w-48);
     const gradient=g.createLinearGradient(24,0,220,0);ramp.forEach((c,i)=>gradient.addColorStop(i/(ramp.length-1),'rgb('+c.join(',')+')'));g.fillStyle=gradient;g.fillRect(24,y+14,196,8);g.fillStyle='#525d68';g.font='10px "Times New Roman",Times,serif';g.fillText('−log₁₀(p):  0                      3                       ≥6',24,y+37);
     if(state.gene){canvasGeneText(g,[{text:'Expression: ',italic:false},...geneRuns(state.gene),{text:' · '+(state.section.expression_label||state.sectionMeta.expression_label||'source values'),italic:false}],245,y+22,w-269);}else g.fillText('States: '+unique(state.section.spots.map(s=>s.state)).join(' · '),245,y+22,w-269);
     g.fillText('Color and width: candidate-level p. Arrows: ligand → receptor. Equal-aspect coordinates.',24,y+61,w-48);
@@ -595,10 +608,11 @@
     line(state.selected?candidateLabel(state.selected):state.sectionMeta.label,18,true,'#202832',margin,W-2*margin,!!state.selected);
     if(state.selected)line(state.selected.sender_state+' → '+state.selected.receiver_state,13);
     line((state.sectionMeta.label||state.sectionMeta.id)+' · '+replicateLabel(metadata)+' '+state.sectionMeta.donor_id,12,false,'#525d68');
-    const r=currentResult(),parts=[];
+    const r=mapResult(),parts=[];
     if(r&&finite(r.score))parts.push('Coordination score = '+formatNumber(r.score));
     if(evaluable(r)&&probability(r.p))parts.push('p = '+formatNumber(r.p,'p'));
-    if(parts.length)line(parts.join('   |   '),12,false,'#525d68');
+    else parts.push('Section p: '+missingLabel(r));
+    line(parts.join('   |   '),12,false,'#525d68');
     y+=8;const plotY=y;y+=plotHeight+19;
     line('Coordinates: '+((state.sectionMeta.coordinate_system||{}).unit||'source units')+'   ·   '+(state.showEdges?state.edges.length+' matching edges':'Edges hidden'),11,false,'#525d68');
     if(state.gene) {

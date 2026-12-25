@@ -34,3 +34,30 @@ assert.equal(gwasProbabilityDisplay({gwas_p:null,p_value_status:'rounded_at_thre
 assert.equal(gwasProbabilityDisplay({gwas_p:1e-9}), '1.00e-9');
 assert.equal(gwasProbabilityDisplay({gwas_p:null}), 'Not provided');
 console.log('Genetic source probability display tests PASS');
+
+// Changing the mapped section must not transfer a source p or q to a target.
+const {sectionResult, evaluable}=require('../src/lucent/report/assets/app.js');
+const unit=units[0], source={context:unit.context,id:'A',donor_id:'D1'};
+const target={context:unit.context,id:'B',donor_id:'D2'};
+const saved={unit_id:unit.unit_id,version:'main',donor_id:'D2',sections:['B'],score:.03,p:.15};
+const report={metadata:{default_section_id:'A'},donor_evidence:[saved]};
+const mapped=section=>sectionResult(report,unit,'main',section);
+assert.equal(mapped(source),unit.versions.main);
+assert.equal(mapped(target).p,.15);
+assert.equal(mapped(target).q,undefined);
+assert.equal(mapped({...target,context:'other'}),null);
+assert.equal(mapped({...target,donor_id:'other'}),null);
+assert.equal(sectionResult(report,unit,'deep',target),null);
+assert.equal(mapped({...target,id:'other'}),null);
+assert.equal(mapped(null),null);
+saved.p=null;
+assert.equal(mapped(target).score,.03);
+assert.equal(evaluable(mapped(target)),false);
+saved.sections=['B','C'];
+assert.equal(mapped(target),null);
+saved.sections=1;
+assert.equal(mapped(target),null);
+report.donor_evidence=[];
+assert.equal(mapped(target),null);
+assert.equal(mapped(source),unit.versions.main);
+console.log('Section-specific evidence tests PASS');

@@ -1,13 +1,15 @@
 # LUCENT
 
 [![bioRxiv](https://img.shields.io/badge/bioRxiv-2026.12.17.773848-b31b1b)](https://www.biorxiv.org/content/10.64898/2026.12.17.773848v1)
-[![Zenodo DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25295626.svg)](https://doi.org/10.5281/zenodo.25295626)
+[![Zenodo DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25603097.svg)](https://doi.org/10.5281/zenodo.25603097)
 
 **Locus-traceable and Uncertainty-calibrated Cell–cell communication Evidence in Native Tissue**
 
 LUCENT connects trait-associated loci to ligand–receptor channels and ordered tissue interfaces. It preserves genetic provenance, measures centered spatial coordination, and calibrates association evidence with a fitted count-and-spatial reference.
 
 For large receiver pools, see [parallel NNGP64 sampling](#optional-parallel-nngp64-sampling-for-large-pools) and the [100,000-location benchmark](#scaling-check-with-100000-receiver-locations).
+
+**Use the modular workflow on this branch (0.1.1).** It retains R8 and restores the pre-automation commands. The [v0.2.0 workflow](https://github.com/DrHaoXiong/LUCENT/tree/v0.2.0) and [original preprint archive](https://doi.org/10.5281/zenodo.25295626) remain available for reproducibility.
 
 ## Install
 
@@ -29,6 +31,10 @@ python examples/synthetic.py --output outputs/example
 Open `outputs/example/report/index.html` to explore the spatial map, association result and variant-to-endpoint links. The example generates its own synthetic inputs and uses small bootstrap budgets for a quick run.
 
 The offline report combines the supplied tissue map and annotations, candidate channels, genetic provenance and cross-sample evidence. It uses a white background, Times New Roman and italic gene symbols.
+
+In a multi-section bundle, set `metadata.default_section_id` to the source section. Each target map uses only `donor_evidence` for the selected candidate and version that names that single section. Score-only targets have no p value.
+
+Earlier reports could display the source statistic on target maps. To refresh a saved report, run `lucent report --input old_report/downloads/bundle.json --output refreshed_report` with the modular version.
 
 The spatial toolbar exports **SVG**, **PDF** and **PNG**. SVG retains editable vectors. PDF opens a figure-only view: choose **Save as PDF**, select the browser's PDF destination and disable headers and footers. Exports retain the current zoom, channel, color mode and legends. Points, edges and text remain vectors; an optional tissue image retains its original raster representation.
 
@@ -81,7 +87,7 @@ Paper-specific benchmarks, figure scripts and research datasets belong to the ac
 
 ## Reproducibility and archived data
 
-The [Zenodo archive](https://doi.org/10.5281/zenodo.25295626) contains [the archived software](https://github.com/DrHaoXiong/LUCENT/tree/19e08290875b11835d73b787f1befdbaa44c0310), selected GWAS and spatial inputs, the CAD tutorial and supplementary results. To restore split archives, download their numbered parts with `restore_archives.py` and `SHA256SUMS.txt` and run `python restore_archives.py` (Python 3.11 or later). See the archived README for source terms and verification instructions.
+The [v0.2.0 Zenodo archive](https://doi.org/10.5281/zenodo.25603097) contains [the archived software](https://github.com/DrHaoXiong/LUCENT/tree/v0.2.0), selected GWAS and spatial inputs, the CAD tutorial and supplementary results. To restore split archives, download their numbered parts with `restore_archives.py` and `SHA256SUMS.txt` and run `python restore_archives.py` (Python 3.11 or later). See the archived README for source terms and verification instructions.
 
 ## Citation
 
@@ -89,7 +95,7 @@ For the method, please cite the [bioRxiv preprint](https://www.biorxiv.org/conte
 
 Xiong H, Lv Y, Wang X, Zhong L, Yang S, Yan J, Wu Z. Tracing genetic risk loci to spatially resolved ligand-receptor hypotheses. *bioRxiv* (2026). https://doi.org/10.64898/2026.12.17.773848
 
-For the archived data and software, cite Xiong, H. (2026). LUCENT — Data and software for "Tracing genetic risk loci to spatially resolved ligand–receptor hypotheses". Zenodo. https://doi.org/10.5281/zenodo.25295626
+For the archived data and software, cite Xiong, H. (2026). LUCENT — Data and software for "Tracing genetic risk loci to spatially resolved ligand–receptor hypotheses". Zenodo. https://doi.org/10.5281/zenodo.25603097
 
 ## License
 
