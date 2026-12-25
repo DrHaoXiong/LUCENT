@@ -1,9 +1,5 @@
 # Practical tutorial: from genetic inputs to a spatial report
 
-For an automated whole-section analysis and multi-sample report, start with
-[`lucent run`](workflow.md). The steps below illustrate the individual commands
-and the report format for developers building a custom workflow.
-
 This walkthrough runs one synthetic ligand–receptor hypothesis through the command-line interface. It then shows how to prepare your own spatial section. Run commands from the repository root in a Unix-like shell; Windows users can use WSL. The example is synthetic and its small simulation budgets are for testing the workflow only.
 
 ## 1. Install and create example inputs
@@ -53,10 +49,7 @@ python -c "import json; r=json.load(open('outputs/example/cli_result.json')); pr
 
 `p` is the calibrated one-sided spatial association probability for this hypothesis, not a PIP. A non-evaluable result has a reason and no spatial p value. The example uses 39 inner and 49 outer draws; for real analyses choose budgets appropriate to the desired Monte Carlo resolution and computational resources (the defaults are 999 and 1,999). Keep a seed for reproducibility.
 
-`test` runs **one** ordered channel–context hypothesis at a time. To enumerate a
-whole family from this file, set `provenance = "cli_provenance.json"` under
-`[genetics]` in a [workflow project](workflow.md). The `run` command also
-computes cross-sample summaries for the targets in your sample sheet.
+`test` runs **one** ordered channel–context hypothesis at a time. To analyze more, construct a configuration for each eligible channel and ordered label pair, run `test` for each, and retain unavailable results as well as the chosen family and any subsequent multiple-testing adjustment. The CLI does not automatically loop through the channels in `cli_provenance.json` or calculate cross-sample consistency.
 
 ## 4. Connect the CLI outputs to a report
 
@@ -102,15 +95,11 @@ lucent report --input outputs/example/cli_bundle.json --output outputs/example/c
 python -m lucent.report.verify outputs/example/cli_report
 ```
 
-Open `outputs/example/cli_report/index.html`. The verification command checks the report bundle and output hashes. The bundle's `donor_evidence` is empty in this single-section example. For multi-sample analysis, `lucent run` can populate this array automatically.
+Open `outputs/example/cli_report/index.html`. The verification command checks the report bundle and output hashes; it does not rerun statistical inference or perform browser visual validation. The bundle's `donor_evidence` is empty in this example. Cross-sample evidence must be computed separately before it is added to a report.
 
 For real data, create an explicit unit for each channel and ordered context, link genetic records to the correct channel and endpoint, and provide section coordinates, labels, edges and expression in the bundle. The assembly snippet above is specific to the single synthetic unit; it is not a general multi-sample report builder. See the `bundle` construction in [the example](../examples/synthetic.py) and the [bundle overview](inputs.md#reports) for the required structure.
 
 ## 5. Prepare a spatial section from your own data
-
-For automatic endpoint selection, section splitting and graph construction
-use [`lucent init` and `lucent run`](workflow.md#initialize-a-project).
-The following manual route is useful for a custom input or an individual test.
 
 Create a `section.npz` containing aligned arrays: raw integer `counts` (observations × genes), `genes`, `coordinates`, `labels`, and directed zero-based `sender`/`receiver` edge indices. Keep all QC-passed section observations, including zero counts, and build the graph before selecting a sender or receiver label. An annotated spot remains a spot; it should not automatically be interpreted as a single cell.
 

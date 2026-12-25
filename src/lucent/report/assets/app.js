@@ -400,25 +400,8 @@
   }
   function renderDonors(unit) {
     const container = $('donors-content'); empty(container);
-    // A workflow freezes one nomination set before looking at target sections.
-    // Switching between the two source views must not change that target evidence.
-    const tracking = metadata.tracking_version;
-    if (tracking && (!metadata.tracking_requested || !unit.target_summary)) {
-      container.append(node('div', 'empty-state', metadata.tracking_requested
-        ? 'Not nominated for target tracking.' : 'No target sections requested.'));
-      return;
-    }
-    if (tracking) {
-      const t = unit.target_summary;
-      const ratio = (n, d) => d ? n + ' / ' + d : '—';
-      container.append(node('p', 'evidence-intro', 'Matched targets · selected at source ' + tracking),
-        kv([['Evaluable targets', ratio(t.evaluable, t.nominated)],
-            ['Positive among evaluable', ratio(t.positive, t.evaluable)],
-            ['Same direction', ratio(t.concordant, t.comparable)],
-            ['Nominal p < 0.05', ratio(t.nominal, t.with_p)]]));
-    }
     if (sectionEvidence(metadata)) container.append(node('p','evidence-intro','Saved section evidence; no donor-level aggregation or replication test.'));
-    const rows = report.donor_evidence.filter(row => row.unit_id === unit.unit_id && row.version === (tracking || state.version.id));
+    const rows = report.donor_evidence.filter(row => row.unit_id === unit.unit_id && row.version === state.version.id);
     if (!rows.length) { container.append(node('div', 'empty-state', 'No evidence records for this version.')); return; }
     const maxScore = Math.max(...rows.map(row => finite(row.score) ? Math.abs(row.score) : 0), 1e-12);
     for (const row of rows) {

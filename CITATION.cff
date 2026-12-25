@@ -1,12 +1,12 @@
 cff-version: 1.2.0
 message: >-
   If you use the LUCENT method, please cite the bioRxiv preprint below.
-  For the archived data and software, cite https://doi.org/10.5281/zenodo.25603097.
+  For the archived data and software, cite https://doi.org/10.5281/zenodo.25295626.
 title: "LUCENT: Locus-traceable and Uncertainty-calibrated Cell–cell communication Evidence in Native Tissue"
 type: software
 authors:
   - name: LUCENT contributors
-version: 0.2.0
+version: 0.1.0
 license: MIT
 repository-code: https://github.com/DrHaoXiong/LUCENT
 preferred-citation:
@@ -38,4 +38,4 @@ references:
       - family-names: Xiong
         given-names: Hao
     year: 2026
-    doi: "10.5281/zenodo.25603097"
+    doi: "10.5281/zenodo.25295626"

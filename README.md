@@ -1,7 +1,7 @@
 # LUCENT
 
 [![bioRxiv](https://img.shields.io/badge/bioRxiv-2026.12.17.773848-b31b1b)](https://www.biorxiv.org/content/10.64898/2026.12.17.773848v1)
-[![Zenodo DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25603097.svg)](https://doi.org/10.5281/zenodo.25603097)
+[![Zenodo DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25295626.svg)](https://doi.org/10.5281/zenodo.25295626)
 
 **Locus-traceable and Uncertainty-calibrated Cell–cell communication Evidence in Native Tissue**
 
@@ -10,8 +10,6 @@ LUCENT connects trait-associated loci to ligand–receptor channels and ordered 
 For large receiver pools, see [parallel NNGP64 sampling](#optional-parallel-nngp64-sampling-for-large-pools) and the [100,000-location benchmark](#scaling-check-with-100000-receiver-locations).
 
 ## Install
-
-Release [v0.2.0](https://github.com/DrHaoXiong/LUCENT/releases/tag/v0.2.0) includes the [multi-sample workflow](docs/workflow.md) and R8 acceleration. The [original bioRxiv v1 archive](https://doi.org/10.5281/zenodo.25295626) preserves the earlier software snapshot.
 
 Python 3.11 or later:
 
@@ -35,50 +33,6 @@ The offline report combines the supplied tissue map and annotations, candidate c
 The spatial toolbar exports **SVG**, **PDF** and **PNG**. SVG retains editable vectors. PDF opens a figure-only view: choose **Save as PDF**, select the browser's PDF destination and disable headers and footers. Exports retain the current zoom, channel, color mode and legends. Points, edges and text remain vectors; an optional tissue image retains its original raster representation.
 
 ## Use your data
-
-### Start from annotated H5AD files
-
-Put your qualified genetic inputs and QC-passed sections in a study directory.
-With one independent donor per file, the following example uses a source named
-`S1.h5ad`, cell labels in `obs["region"]` and raw counts in `layers["counts"]`.
-
-```bash
-python -m pip install '.[h5ad]'
-lucent init --input study --out project --trait CAD --build GRCh37 \
-  --source S1 --one-section-per-donor --label-key region --layer counts --k 8
-lucent run project/project.toml --plan --out preview
-lucent run project/project.toml --out results
-```
-
-Review the generated sample sheet before calibration. For a combined file,
-use `--section-key sample` to build each graph within a single section.
-If section and donor IDs differ, provide a sample sheet with the verified
-relationships. See [input discovery and preflight](docs/workflow.md#initialize-a-project)
-for naming conventions, raw layers, gene ID matching and saved graphs.
-
-### Whole-section scan and matched targets
-
-On Linux x86-64 or WSL2 with AVX2, GCC and OpenMP, `lucent run` reads a project
-file and a section manifest. It generates the provenance ledger, enumerates the
-full source family, runs grouped calibration, adjusts across the entire family
-and tracks frozen candidates in independent target sections. It assembles and
-checks the offline report automatically. Targets are optional.
-
-Try a small project from the repository root. Its simulation budgets are for
-software checks only.
-
-```bash
-python examples/workflow/make_inputs.py --out outputs/demo
-lucent run outputs/demo/project.toml --plan --out outputs/plan
-lucent run outputs/demo/project.toml --out outputs/study
-```
-
-Open `outputs/study/report/index.html`. See the [workflow guide](docs/workflow.md)
-for prepared inputs, target matching, statistical denominators, sampler choices
-and source reuse. The default source analysis uses screening and deep stages.
-Use a new destination for each run.
-
-### Individual hypotheses and custom analyses
 
 1. Prepare GWAS variants that pass the chosen QC and locus/LD qualification rules, gene coordinates on the same assembly, and a direct ligand–receptor catalogue.
 2. Construct the genetic ledger:
@@ -127,7 +81,7 @@ Paper-specific benchmarks, figure scripts and research datasets belong to the ac
 
 ## Reproducibility and archived data
 
-The [Zenodo archive](https://doi.org/10.5281/zenodo.25603097) contains [the archived software](https://github.com/DrHaoXiong/LUCENT/tree/v0.2.0), selected GWAS and spatial inputs, the CAD tutorial and supplementary results. To restore split archives, download their numbered parts with `restore_archives.py` and `SHA256SUMS.txt` and run `python restore_archives.py` (Python 3.11 or later). See the archived README for source terms and verification instructions.
+The [Zenodo archive](https://doi.org/10.5281/zenodo.25295626) contains [the archived software](https://github.com/DrHaoXiong/LUCENT/tree/19e08290875b11835d73b787f1befdbaa44c0310), selected GWAS and spatial inputs, the CAD tutorial and supplementary results. To restore split archives, download their numbered parts with `restore_archives.py` and `SHA256SUMS.txt` and run `python restore_archives.py` (Python 3.11 or later). See the archived README for source terms and verification instructions.
 
 ## Citation
 
@@ -135,7 +89,7 @@ For the method, please cite the [bioRxiv preprint](https://www.biorxiv.org/conte
 
 Xiong H, Lv Y, Wang X, Zhong L, Yang S, Yan J, Wu Z. Tracing genetic risk loci to spatially resolved ligand-receptor hypotheses. *bioRxiv* (2026). https://doi.org/10.64898/2026.12.17.773848
 
-For the archived data and software, cite Xiong, H. (2026). LUCENT — Data and software for "Tracing genetic risk loci to spatially resolved ligand–receptor hypotheses". Zenodo. https://doi.org/10.5281/zenodo.25603097
+For the archived data and software, cite Xiong, H. (2026). LUCENT — Data and software for "Tracing genetic risk loci to spatially resolved ligand–receptor hypotheses". Zenodo. https://doi.org/10.5281/zenodo.25295626
 
 ## License
 
@@ -184,7 +138,7 @@ the seed to reproduce a run.
 
 ## Grouped two-stage calibration
 
-The grouped Python API and the `run` and `batch` commands build the four optimized RC1 kernels and routines on x86-64 Linux or WSL2. Install GCC with OpenMP and glibc development libraries on an AVX2-capable CPU. The single-hypothesis `test` command uses the fixed-budget reference implementation.
+The optional Python API builds the four optimized RC1 kernels and routines on x86-64 Linux or WSL2. Install GCC with OpenMP and glibc development libraries on an AVX2-capable CPU. The standard CLI uses the fixed-budget reference implementation.
 
 This example takes a whole-section NPZ in the [input format](docs/inputs.md). Replace the example names with positive hypotheses from your section. Open one session per worker and reuse it across receiver groups.
 

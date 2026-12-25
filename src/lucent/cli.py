@@ -26,16 +26,6 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description='LUCENT: locus-traceable spatial communication evidence')
     parser.add_argument('--version', action='version', version=__version__)
     commands = parser.add_subparsers(dest='command', required=True)
-    from .workflow.initialize import initialize, register
-    register(commands)
-    run = commands.add_parser('run', help='Plan or run a whole-section workflow and matched target report')
-    run.add_argument('project', type=Path, help='Project TOML with genetic inputs and a sample sheet')
-    run.add_argument('--out', '--output', type=Path, required=True, help='New results directory')
-    run.add_argument('--workers', type=int, help='Override the source calibration worker count')
-    mode = run.add_mutually_exclusive_group()
-    mode.add_argument('--plan', action='store_true', help='Freeze the family and estimate work without draws')
-    mode.add_argument('--until', choices=('scan', 'track', 'report'), default='report')
-    run.add_argument('--reuse-scan', type=Path, help='Reuse a verified matching source run')
     test = commands.add_parser('test', help='Calibrate one ordered hypothesis in a full section')
     test.add_argument('--input', required=True, type=Path, help='Full-section NPZ')
     test.add_argument('--config', required=True, type=Path, help='Hypothesis JSON')
@@ -77,15 +67,6 @@ def main(argv=None):
     report.add_argument('--output', required=True, type=Path)
     args = parser.parse_args(argv)
     try:
-        if args.command == 'init':
-            print(initialize(args))
-            return 0
-        if args.command == 'run':
-            from .workflow import run_project
-            result = run_project(args.project, args.out, workers=args.workers, plan_only=args.plan,
-                                 until=args.until, reuse_scan=args.reuse_scan)
-            print(result)
-            return 0
         if args.command == 'test':
             config = json.loads(args.config.read_text(encoding='utf-8-sig'))
             allowed = {'ligand','receptor','sender_label','receiver_label','seed','threads','inner_draws','outer_draws','tier2'}
