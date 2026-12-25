@@ -295,7 +295,7 @@ def validate_bundle(bundle: dict[str, Any]) -> None:
         if link.get("pip") is None and not link.get("pip_status"):
             _fail(where + ".pip_status", "a null PIP requires an explicit status")
 
-    donor_ids: set[tuple[str, str, str]] = set()
+    donor_ids: set[tuple[str, str, str, str | None]] = set()
     for i, evidence in enumerate(_array(bundle["donor_evidence"], "donor_evidence")):
         where = f"donor_evidence[{i}]"
         evidence = _object(evidence, where)
@@ -306,7 +306,6 @@ def validate_bundle(bundle: dict[str, Any]) -> None:
             _fail(where + ".unit_id", "unknown unit")
         if evidence["version"] not in unit_by_id[evidence["unit_id"]]["versions"]:
             _fail(where + ".version", "version does not exist on referenced unit")
-        _unique(tuple(evidence[k] for k in ("unit_id", "version", "donor_id")), donor_ids, where)
         _result(evidence, where, has_q=False)
         unit_context = unit_by_id[evidence["unit_id"]]["context"]
         matching_sections = {s["id"] for s in section_by_id.values()
@@ -324,6 +323,11 @@ def validate_bundle(bundle: dict[str, Any]) -> None:
                     _fail(where + ".sections", "cross-donor or cross-context section reference")
         else:
             _count(evidence["sections"], where + ".sections")
+        # A donor may have distinct section-specific results and one donor summary.
+        sections = evidence["sections"]
+        single = sections[0] if isinstance(sections, list) and len(sections) == 1 else None
+        _unique((evidence["unit_id"], evidence["version"], evidence["donor_id"], single),
+                donor_ids, where)
         _count(evidence["edges"], where + ".edges")
         if evidence["loo"] is not None:
             loo = _object(evidence["loo"], where + ".loo")

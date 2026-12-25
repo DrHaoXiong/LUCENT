@@ -60,3 +60,46 @@ class H5adPreparationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'already exists'):
                 prepare_h5ad_section(root/'section.h5ad',['L'],root/'graph.npz',
                                      root/'out.npz',label_key='type')
+
+    def test_selected_section_raw_depth_knn_and_missing(self):
+        import anndata as ad
+        import pandas as pd
+        from scipy.sparse import csr_matrix
+        from lucent.cli import main
+        from lucent.spatial import directed_knn
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            x = np.arange(60).reshape(20, 3)
+            xy = np.column_stack((np.arange(20), np.zeros(20)))
+            obs = pd.DataFrame({'type': ['A']*20, 'sec': ['a','b']*10},
+                               index=[str(i) for i in range(20)])
+            a = ad.AnnData(csr_matrix(x), obs=obs, var=pd.DataFrame(index=['L','R','extra']),
+                           obsm={'spatial': xy, 'mix': np.ones((20, 2))})
+            a.raw = a
+            a = a[:, ['R']].copy()
+            a.layers['counts'] = 2*x[:, 1:2]
+            a.write_h5ad(root/'all.h5ad')
+            (root/'genes.txt').write_text('R\nmissing\nL\n')
+            cli = ['prepare-spatial', '--h5ad', str(root/'all.h5ad'), '--genes-file',
+                   str(root/'genes.txt'), '--raw', '--section-key', 'sec', '--section-id', 'b',
+                   '--label-key', 'type', '--composition-key', 'mix', '--k', '8',
+                   '--allow-missing-genes', '--output', str(root/'b.npz')]
+            self.assertEqual(main(cli), 0)
+            data = SpatialData.load(root/'b.npz')
+            np.testing.assert_array_equal(data.counts, x[1::2][:, [1, 0]])
+            np.testing.assert_array_equal(data.total_depth, x[1::2].sum(axis=1))
+            np.testing.assert_array_equal(data.coordinates, xy[1::2])
+            np.testing.assert_array_equal((data.sender,data.receiver), directed_knn(xy[1::2],8))
+            self.assertEqual(data.composition.shape, (10, 2))
+            with np.load(root/'b.npz') as z:
+                self.assertEqual(z['missing_genes'].tolist(), ['missing'])
+                self.assertEqual(str(z['depth_source']), 'raw.X')
+                self.assertEqual(z['unit_ids'].tolist(), obs.index[1::2].tolist())
+            prepare_h5ad_section(root/'all.h5ad', ['L'], None, root/'all.npz', k=2,
+                                 label_key='type', layer='counts', allow_missing_genes=True)
+            empty = SpatialData.load(root/'all.npz')
+            self.assertEqual(empty.counts.shape, (20, 0))
+            np.testing.assert_array_equal(empty.total_depth, 2*x[:, 1])
+            with self.assertRaisesRegex(ValueError, 'together'):
+                prepare_h5ad_section(root/'all.h5ad', ['R'], None, root/'bad.npz', k=2,
+                                     label_key='type', section_id='b')

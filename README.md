@@ -9,7 +9,7 @@ LUCENT connects trait-associated loci to ligand–receptor channels and ordered 
 
 For large receiver pools, see [parallel NNGP64 sampling](#optional-parallel-nngp64-sampling-for-large-pools) and the [100,000-location benchmark](#scaling-check-with-100000-receiver-locations).
 
-**Use the modular workflow on this branch (0.1.1).** It retains R8 and restores the pre-automation commands. The [v0.2.0 workflow](https://github.com/DrHaoXiong/LUCENT/tree/v0.2.0) and [original preprint archive](https://doi.org/10.5281/zenodo.25295626) remain available for reproducibility.
+**Modular version 0.2.1** retains R8. The [section-family tutorial](docs/tutorial.md#6-calibrate-a-complete-section-family) covers explicit family preparation, staged calibration, BH/BY and cross-section tracking. The [v0.2.0 workflow](https://github.com/DrHaoXiong/LUCENT/tree/v0.2.0) and [original preprint archive](https://doi.org/10.5281/zenodo.25295626) remain available for reproducibility.
 
 ## Install
 
@@ -34,7 +34,7 @@ The offline report combines the supplied tissue map and annotations, candidate c
 
 In a multi-section bundle, set `metadata.default_section_id` to the source section. Each target map uses only `donor_evidence` for the selected candidate and version that names that single section. Score-only targets have no p value.
 
-Earlier reports could display the source statistic on target maps. To refresh a saved report, run `lucent report --input old_report/downloads/bundle.json --output refreshed_report` with the modular version.
+A donor may have separate records for multiple sections. Donor summaries remain separate from map statistics. Earlier reports could display the source statistic on target maps. To refresh a saved report, run `lucent report --input old_report/downloads/bundle.json --output refreshed_report` with the modular version.
 
 The spatial toolbar exports **SVG**, **PDF** and **PNG**. SVG retains editable vectors. PDF opens a figure-only view: choose **Save as PDF**, select the browser's PDF destination and disable headers and footers. Exports retain the current zoom, channel, color mode and legends. Points, edges and text remain vectors; an optional tissue image retains its original raster representation.
 
@@ -56,7 +56,15 @@ lucent map --variants qualified_variants.tsv --genes genes.tsv \
 lucent test --input section.npz --config hypothesis.json --output outputs/result.json
 ```
 
-4. Export an assembled evidence bundle as an offline interactive report:
+4. For an entire section on a supported Linux or WSL installation, freeze the family before calibration. Review `plan/family.tsv` and the budgets in `plan/batch.json` before starting the potentially expensive batch.
+
+```bash
+lucent prepare-batch --input section.npz --provenance outputs/provenance.json --section S1 --output plan
+lucent batch --input section.npz --config plan/batch.json --output rows.json
+lucent adjust --family plan/family.tsv --results rows.json --stage deep --output adjusted.tsv
+```
+
+5. Export an assembled evidence bundle. The [tracking example](docs/tutorial.md#7-track-selected-interfaces-across-sections) builds one from selected source rows and explicitly matched targets.
 
 ```bash
 lucent report --input report_bundle.json --output outputs/report
@@ -64,7 +72,7 @@ lucent report --input report_bundle.json --output outputs/report
 
 Follow the [practical tutorial](docs/tutorial.md) for an end-to-end example and spatial input preparation. See [input formats](docs/inputs.md) for the complete input requirements. The Python API exposes the same mapping and calibration routines.
 
-For an annotated H5AD section and an existing whole-section graph, install `.[h5ad]` and use `lucent prepare-spatial` to create `section.npz`. Prepared NPZ inputs do not require this optional dependency.
+For an annotated H5AD section, install `.[h5ad]` and use `lucent prepare-spatial` with a saved graph or an explicit `--k 8`. Prepared NPZ inputs do not require this optional dependency.
 
 For a selected interface, use the optional [stratified receiver reference](docs/stratified-reference.md) to assess coordination after accounting for measured tissue gradients.
 
@@ -87,7 +95,7 @@ Paper-specific benchmarks, figure scripts and research datasets belong to the ac
 
 ## Reproducibility and archived data
 
-The [v0.2.0 Zenodo archive](https://doi.org/10.5281/zenodo.25603097) contains [the archived software](https://github.com/DrHaoXiong/LUCENT/tree/v0.2.0), selected GWAS and spatial inputs, the CAD tutorial and supplementary results. To restore split archives, download their numbered parts with `restore_archives.py` and `SHA256SUMS.txt` and run `python restore_archives.py` (Python 3.11 or later). See the archived README for source terms and verification instructions.
+The DOI below identifies the archived snapshot. Cite the Git commit separately when using the modular code. The [v0.2.0 Zenodo archive](https://doi.org/10.5281/zenodo.25603097) contains [the archived software](https://github.com/DrHaoXiong/LUCENT/tree/v0.2.0), selected GWAS and spatial inputs, the CAD tutorial and supplementary results. To restore split archives, download their numbered parts with `restore_archives.py` and `SHA256SUMS.txt` and run `python restore_archives.py` (Python 3.11 or later). See the archived README for source terms and verification instructions.
 
 ## Citation
 
@@ -157,7 +165,7 @@ with optimized_session() as session:
     rows = session.calibrate_group(
         data, section="section1", receptor="ITGB1", receiver_label="tumour",
         hypotheses={"h1": ("FN1", "stroma"), "h2": ("COL4A1", "stroma")},
-        shallow=(999, 1999), deep=(39999, 19999), target=20, cutoff=0.02,
+        shallow=(999, 1999), deep=(39999, 19999), target=20, cutoff=0.005,
     )
 ```
 
@@ -179,7 +187,7 @@ On the same supported Linux platforms, `lucent batch` accepts a full-section NPZ
     {"id": "h1", "ligand": "FN1", "receptor": "ITGB1", "sender_label": "stroma", "receiver_label": "tumour"},
     {"id": "h2", "ligand": "COL4A1", "receptor": "ITGB1", "sender_label": "stroma", "receiver_label": "tumour"}
   ],
-  "shallow": [999, 1999], "deep": [39999, 19999], "target": 20, "cutoff": 0.02
+  "shallow": [999, 1999], "deep": [39999, 19999], "target": 20, "cutoff": 0.005
 }
 ```
 
@@ -226,7 +234,7 @@ substantially.
 The same batch JSON works with all samplers for two-stage calibration.
 For a three-stage NNGP64 run, the following settings can be added alongside
 `section` and `hypotheses`. Specify `cutoff` explicitly for this protocol.
-The two-stage API default is 0.02.
+The legacy two-stage API retains its 0.02 default for compatibility. Both examples and `prepare-batch` explicitly use 0.005. The [tutorial](docs/tutorial.md#6-calibrate-a-complete-section-family) explains the historical CAD exception and the reporting rules.
 
 ```json
 {

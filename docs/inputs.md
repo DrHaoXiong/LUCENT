@@ -32,7 +32,9 @@ Core mapping retains gene-body overlaps and links within the configured distance
 
 Keep all QC-passed spots/cells of the section, including zero counts. Gene columns may be restricted to the channels of interest. Build the graph over the full section before selecting ordered labels. `lucent.spatial.directed_knn` provides a k-nearest-neighbour graph (default k=8); saved graphs can also be supplied directly.
 
-`lucent prepare-spatial` converts a whole QC-passed H5AD section and a previously built graph into this NPZ format. The graph NPZ must include string `unit_ids` in exactly the H5AD observation order and directed `sender`/`receiver` arrays (or `sender_index`/`receiver_index`). The converter checks their alignment, retains all observations and edges, and selects only the requested measured gene columns. It requires the optional `h5ad` dependency; ordinary NPZ use does not. See the [tutorial](tutorial.md#5-prepare-a-spatial-section-from-your-own-data).
+`lucent prepare-spatial` converts one QC-passed H5AD section with either `--k` or a previously built graph into this NPZ format. A supplied graph NPZ must include string `unit_ids` in exactly the H5AD observation order and directed `sender`/`receiver` arrays (or `sender_index`/`receiver_index`). The converter checks their alignment, retains all observations and edges, and selects only the requested measured gene columns. It requires the optional `h5ad` dependency; ordinary NPZ use does not. See the [tutorial](tutorial.md#5-prepare-a-spatial-section-from-your-own-data).
+
+Select a section before constructing edges with `--section-key` and `--section-id`. A saved graph must contain only that section. Counts come from X, a named layer or `--raw` (raw.X and raw.var_names). The NPZ records the count, depth and graph sources. `total_depth` defaults to row sums over **all features in that input matrix**. For a filtered assay, supply the original total via `--depth-key`. Visium Tier 2 also needs `--composition-key`. Missing features listed with `--allow-missing-genes` are saved as `missing_genes` and excluded from the count matrix. Request every mapped endpoint, including those you expect to be absent.
 
 Example `hypothesis.json`:
 
@@ -71,6 +73,8 @@ The lower-level `lucent.calibration.calibrate_count_reference` accepts a complet
 ## Reports
 
 The report bundle has five sections: `metadata`, `units` (channel–context results), `genetic_links`, `donor_evidence` and `sections` (coordinates, labels, edges and expression). `examples/synthetic.py` constructs a complete minimal bundle. The exporter validates cross-references and preserves supplied association and cross-sample results. Exported reports work offline and include downloadable JSON/TSV tables and an output hash manifest.
+
+Use the source section as `metadata.default_section_id`. For each unit, version and donor, a single-section record names exactly one section in `sections`, for example `["CNV 3B"]`. Multiple distinct single-section records and one aggregate are allowed. An exact match takes priority. Otherwise the source map may use its candidate result, while a target stays unscored. A section count or pooled record cannot supply a map statistic. The donor panel retains the aggregate.
 
 ### Tissue context and typography
 

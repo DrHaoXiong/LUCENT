@@ -50,9 +50,9 @@
         </div>
         <div id="canvas-wrap" class="canvas-wrap"><canvas id="spatial-canvas" tabindex="0" aria-label="Spatial spots and candidate channel edges. Scroll to zoom, drag to pan, or use Select to inspect a region."></canvas><div id="canvas-status" class="canvas-status" role="status">Select a section</div><div id="canvas-tooltip" class="canvas-tooltip" hidden></div><span class="interaction-hint" id="interaction-hint">Scroll to zoom · drag to pan</span></div>
         <div class="view-settings"><label class="inline-field">Color by<select id="color-mode" aria-label="Spot colors"><option value="state">Cell / spot states</option></select></label><label class="switch-label"><input id="show-edges" type="checkbox" checked>Channel edges</label><label class="switch-label" id="image-control" hidden><input id="show-image" type="checkbox" checked>Tissue image</label></div>
-        <div class="plot-legend"><div class="evidence-legend"><span>Candidate-level −log₁₀(p)</span><div class="color-ramp"></div><div class="ramp-ticks"><span>0</span><span>3</span><span>≥ 6</span></div></div><div class="plot-summary" id="plot-summary"></div></div>
+        <div class="plot-legend"><div class="evidence-legend"><span>Section −log₁₀(p)</span><div class="color-ramp"></div><div class="ramp-ticks"><span>0</span><span>3</span><span>≥ 6</span></div></div><div class="plot-summary" id="plot-summary"></div></div>
         <div id="state-legend" class="state-legend" aria-label="State legend"></div>
-        <p class="plot-caveat">Color and width: candidate-level p · arrows: ligand → receptor.</p>
+        <p class="plot-caveat">Color and width: section p · arrows: ligand → receptor.</p>
       </section>
 
       <aside class="panel evidence-panel" aria-label="Candidate evidence details">

@@ -142,9 +142,9 @@
   function sectionResult(report, unit, version, section) {
     if (!unit || !section || section.context !== unit.context) return null;
     const row = report.donor_evidence.find(e => e.unit_id === unit.unit_id &&
-      e.version === version && e.donor_id === section.donor_id);
-    if (row) return Array.isArray(row.sections) && row.sections.length === 1 &&
-      row.sections[0] === section.id ? row : null;
+      e.version === version && e.donor_id === section.donor_id &&
+      Array.isArray(e.sections) && e.sections.length === 1 && e.sections[0] === section.id);
+    if (row) return row;
     return section.id === report.metadata.default_section_id ? resultFor(unit, version) : null;
   }
   const logic = { finite, probability, resultFor, sectionResult, evaluable, unavailableStatus, adjustment, missingLabel, displayStatus, formatNumber, gwasProbabilityDisplay, evidencePass, geneticSearchIndex, filterUnits, sortUnits, pColor, orientedEdges, tsvCell, familySize, unitsTSV, fitScaleForBounds, resizedView, pointKindInfo, savedDiagnostic, sectionEvidence, replicateLabel };
@@ -415,10 +415,12 @@
     if (!rows.length) { container.append(node('div', 'empty-state', 'No evidence records for this version.')); return; }
     const maxScore = Math.max(...rows.map(row => finite(row.score) ? Math.abs(row.score) : 0), 1e-12);
     for (const row of rows) {
-      const card = node('div', 'evidence-card'), top = node('div', 'card-top'); top.append(node('strong', null, row.donor_id), node('span', 'tiny-badge', displayStatus(row.status,row))); card.append(top);
+      const single = Array.isArray(row.sections) && row.sections.length === 1;
+      const name = single ? row.donor_id + ' · ' + row.sections[0] : row.donor_id;
+      const card = node('div', 'evidence-card'), top = node('div', 'card-top'); top.append(node('strong', null, name), node('span', 'tiny-badge', displayStatus(row.status,row))); card.append(top);
       if (finite(row.score)) { const bar = node('div', 'donor-spark'); bar.title = 'Score: ' + exact(row.score); const fill = node('i'); fill.style.width = Math.abs(row.score) / maxScore * 100 + '%'; if (row.score < 0) fill.style.background = '#bda285'; bar.append(fill); card.append(bar); }
       const placeholder = unavailableStatus(row.status) || row.evaluable === false;
-      card.append(kv([[sectionEvidence(metadata) ? 'Section score' : 'Donor score', finite(row.score) ? formatNumber(row.score) : 'Not computed', 'score = ' + exact(row.score)], [sectionEvidence(metadata) ? 'Section p' : 'Donor p', probability(row.p) ? formatNumber(row.p, 'p') + (placeholder ? ' · source placeholder' : '') : placeholder ? 'Not evaluable' : 'Not computed', 'Source p = ' + exact(row.p)], ['Sections', Array.isArray(row.sections) ? row.sections.length : row.sections], ['Spatial edges', row.edges]]));
+      card.append(kv([[single ? 'Section score' : 'Donor score', finite(row.score) ? formatNumber(row.score) : 'Not computed', 'score = ' + exact(row.score)], [single ? 'Section p' : 'Donor p', probability(row.p) ? formatNumber(row.p, 'p') + (placeholder ? ' · source placeholder' : '') : placeholder ? 'Not evaluable' : 'Not computed', 'Source p = ' + exact(row.p)], ['Sections', Array.isArray(row.sections) ? row.sections.length : row.sections], ['Spatial edges', row.edges]]));
       if (row.evidence_scope && metadata.analysis_scope !== 'single_embryo_section') { const details = node('details','source-note'); details.append(node('summary',null,'Evidence scope'),node('p','small-note',row.evidence_scope)); card.append(details); }
       if (row.loo) { card.append(node('p', 'small-note', 'Saved leave-one-donor-out (LOO) results'), kv([['LOO score', finite(row.loo.score) ? formatNumber(row.loo.score) : 'Not computed'], ['LOO p', probability(row.loo.p) ? formatNumber(row.loo.p, 'p') : 'Not computed', 'LOO p = ' + exact(row.loo.p)]])); }
       container.append(card);
@@ -579,7 +581,7 @@
     g.fillStyle='#28323c';g.fillText((evaluable(r)?'Section p = '+exact(r.p):'Section p: '+missingLabel(r))+'  |  '+state.edges.length+' matching spatial edges',24,y,w-48);
     const gradient=g.createLinearGradient(24,0,220,0);ramp.forEach((c,i)=>gradient.addColorStop(i/(ramp.length-1),'rgb('+c.join(',')+')'));g.fillStyle=gradient;g.fillRect(24,y+14,196,8);g.fillStyle='#525d68';g.font='10px "Times New Roman",Times,serif';g.fillText('−log₁₀(p):  0                      3                       ≥6',24,y+37);
     if(state.gene){canvasGeneText(g,[{text:'Expression: ',italic:false},...geneRuns(state.gene),{text:' · '+(state.section.expression_label||state.sectionMeta.expression_label||'source values'),italic:false}],245,y+22,w-269);}else g.fillText('States: '+unique(state.section.spots.map(s=>s.state)).join(' · '),245,y+22,w-269);
-    g.fillText('Color and width: candidate-level p. Arrows: ligand → receptor. Equal-aspect coordinates.',24,y+61,w-48);
+    g.fillText('Color and width: section p. Arrows: ligand → receptor. Equal-aspect coordinates.',24,y+61,w-48);
     g.fillText('Edges: '+(state.showEdges?'Shown':'Hidden')+' · Unit: '+((state.sectionMeta.coordinate_system||{}).unit||'source coordinate'),24,y+80,w-48);
     try{output.toBlob(blob=>{if(blob){saveBlob(blob,'LUCENT_'+safeName(state.version.id)+'_'+safeName(state.sectionMeta.id)+'.png');toast('PNG exported.');}},'image/png');}catch(error){toast('Image export blocked. Turn off the tissue image and retry.');}
   }
@@ -636,7 +638,7 @@
       }
     }
     if(state.showEdges){
-      y+=6;line('Edge color and width: candidate-level −log₁₀(p). Arrows: ligand → receptor.',11,false,'#525d68');
+      y+=6;line('Edge color and width: section −log₁₀(p). Arrows: ligand → receptor.',11,false,'#525d68');
       for(let i=0;i<80;i++)text.push(`<rect x="${margin+i*2}" y="${num(y)}" width="2.1" height="8" fill="${pColor(Math.pow(10,-6*i/79))}"/>`);
       y+=22;
       for(const [offset,label,anchor] of [[0,'0','start'],[80,'3','middle'],[160,'≥6','end']])text.push(`<text x="${margin+offset}" y="${num(y)}" font-family="Times New Roman, Times, serif" font-size="10" text-anchor="${anchor}" fill="#525d68">${label}</text>`);

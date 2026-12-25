@@ -61,3 +61,18 @@ report.donor_evidence=[];
 assert.equal(mapped(target),null);
 assert.equal(mapped(source),unit.versions.main);
 console.log('Section-specific evidence tests PASS');
+
+const second={...target,id:'C'};
+const rowB={...saved,sections:['B'],score:.1,p:.11}, rowC={...saved,sections:['C'],score:.2,p:.22};
+const aggregate={...saved,sections:['B','C'],score:.9,p:.01};
+const sourceAggregate={...aggregate,donor_id:'D1',sections:['A','A2']};
+for(const rows of [[aggregate,rowB,rowC],[rowC,rowB,aggregate]]){
+  report.donor_evidence=[sourceAggregate,...rows];
+  assert.equal(mapped(target),rowB);
+  assert.equal(mapped(second),rowC);
+  assert.equal(mapped(source),unit.versions.main);
+  assert.equal(mapped({...source,id:'A2'}),null);
+}
+report.donor_evidence=[sourceAggregate,{...rowB,donor_id:'D1',sections:['A']}];
+assert.equal(mapped(source).p,.11);
+console.log('Repeated donor sections and source fallback PASS');

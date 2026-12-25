@@ -6,7 +6,7 @@ title: "LUCENT: Locus-traceable and Uncertainty-calibrated Cell–cell communica
 type: software
 authors:
   - name: LUCENT contributors
-version: 0.1.1
+version: 0.2.1
 license: MIT
 repository-code: https://github.com/DrHaoXiong/LUCENT
 preferred-citation:

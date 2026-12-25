@@ -7,6 +7,26 @@ from lucent.report.verify import verify_report
 
 
 class ReportTests(unittest.TestCase):
+    def test_shared_donor_can_have_one_row_per_section_and_one_summary(self):
+        from lucent.report import validate_bundle, ReportValidationError
+        section = dict(donor_id='D1', context='source', coordinate_system=dict(unit='px',y_direction='up'),
+                       spots=[], edges=[], expression={}, expression_label='ranks')
+        bundle = dict(metadata=dict(schema_version='1.0',title='Test',trait='Test',dataset='test',
+            claim='Test',source_status='Example',default_version='main',default_section_id='A',
+            versions=[dict(id='main',label='main',status='complete',p_label='p',q_label='q',
+                           adjustment_method=None,family_size=1)],sources=[],notes=[]),
+            sections=[dict(section, id=s, label=s) for s in ('A','B')], genetic_links=[],
+            units=[dict(unit_id='u',channel_id='c',lr_pair='L-R',context='source',sender_state='X',
+                        receiver_state='Y',ligand_genes=['L'],receptor_genes=['R'],
+                        versions=dict(main=dict(score=.1,p=.05,q=None,status='complete',evaluable=True)))],
+            donor_evidence=[dict(unit_id='u',version='main',donor_id='D1',sections=s,edges=0,
+                                 loo=None,status='score only',score=.01,p=None)
+                            for s in (['A','B'],['B'],['A'])])
+        validate_bundle(bundle)
+        bundle['donor_evidence'].append(bundle['donor_evidence'][1])
+        with self.assertRaisesRegex(ReportValidationError,'duplicate'):
+            validate_bundle(bundle)
+
     def test_offline_vector_assets_and_manifest(self):
         bundle={'metadata':{'schema_version':'1.0','title':'Example','trait':'Example',
                 'dataset':'Example','claim':'Spatial evidence','source_status':'Example',
