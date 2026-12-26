@@ -5,7 +5,7 @@ import time
 import weakref
 
 import numpy as np
-from scipy.special import ndtr, ndtri, cython_special
+from scipy.special import ndtr, ndtri
 from ..copula import quadrature, rectangle
 from ..rectangles import fast_rectangle
 from ..threaded import count_categories, grouped_pair_indices
@@ -13,12 +13,6 @@ from ..threaded import count_categories, grouped_pair_indices
 
 def ptr(arr):
     return ct.c_void_p(arr.ctypes.data)
-
-def capsule(name, sig):
-    cp=cython_special.__pyx_capi__[name]
-    get=ct.pythonapi.PyCapsule_GetPointer
-    get.argtypes=[ct.py_object,ct.c_char_p];get.restype=ct.c_void_p
-    return get(cp,sig.encode())
 
 def make_probability(lib):
     def probability(func,al,ah,bl,bh,r,order=None):

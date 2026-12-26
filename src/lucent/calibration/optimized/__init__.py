@@ -1,8 +1,7 @@
-"""Grouped two-stage RC1 calibration on Linux x86-64 with AVX2 and glibc."""
+"""Grouped RC1 calibration with optional native Linux kernels."""
 from contextlib import contextmanager
 from functools import partial
 import ctypes as ct
-import platform
 from pathlib import Path
 import subprocess
 import tempfile
@@ -14,7 +13,8 @@ from ..backend import CPUBackend
 from ..copula import CountGeometry, GRID_FRACTIONS, GRID_RANGES
 from ..geometry import LazyGeometryModel
 from . import field_kernel
-from .fit import EmpiricalPairs, Moments, Prepared, capsule, make_fit, make_probability
+from .compat import check_native, special_pointers, NativeUnavailable
+from .fit import EmpiricalPairs, Moments, Prepared, make_fit, make_probability
 from .sequential import two_stage
 from .sequential_family import adjust_family
 from .batch import calibrate_batch
@@ -51,12 +51,12 @@ class _Session:
         self.grid = ct.CDLL(str(directory / "grid.so"))
         self.bounds = ct.CDLL(str(directory / "bounds.so"))
         self.quad = ct.CDLL(str(directory / "quadrature.so"))
-        self.fields = field_kernel.load(directory)
+        pointers = special_pointers()
+        self.fields = field_kernel.load(directory, pointers)
         ptr, integer = ct.c_void_p, ct.c_int
         for lib in (self.grid, self.bounds):
             bind = _function(lib, "bind_special", [ptr, ptr])
-            bind(capsule("__pyx_fuse_1ndtr", "double (double, int __pyx_skip_dispatch)"),
-                 capsule("owens_t", "double (double, double, int __pyx_skip_dispatch)"))
+            bind(pointers[0], pointers[2])
         self._bounds = _function(self.bounds, "row_bounds", [ptr]+[integer]*3+[ptr]*10+[integer], integer)
         self.row_bounds = partial(self._bounds, None)
         self.empirical_bounds = _function(
@@ -171,13 +171,34 @@ class _Session:
             backend.close()
 
 
+def _reference_score(backend, fit, eps, values, outside, contrast):
+    raw = backend.bootstrap(fit, eps)
+    return refit._score(contrast, refit.positive_ecdf(raw, values, outside))
+
+
+class _ReferenceSession(_Session):
+    """Reuse grouped inputs, geometry, seeds and stopping with the CPU reference."""
+    def __init__(self, sampler):
+        if sampler not in ("eigen", "cpu-cholesky"):
+            raise ValueError("Reference batches require eigen or cpu-cholesky")
+        self.sampler = sampler
+        self.geometry = self.geometry_section = None
+
+    @contextmanager
+    def _state(self, geometry, values, outside, n_contrasts, large_pool_blas_threads=1):
+        from .core import rounds
+        backend = CPUBackend(geometry, threads=1, sampler=self.sampler,
+                             large_pool_blas_threads=large_pool_blas_threads)
+        try:
+            yield backend, SimpleNamespace(score=_reference_score, rounds=rounds)
+        finally:
+            backend.close()
+
+
 @contextmanager
 def _kernel_directory():
     """Keep a private native-library directory alive until its workers exit."""
-    if platform.system() != "Linux" or platform.machine() not in {"x86_64", "AMD64"}:
-        raise RuntimeError("Native RC1 requires x86-64 Linux (including WSL2)")
-    if "avx2" not in Path("/proc/cpuinfo").read_text().split():
-        raise RuntimeError("Native RC1 requires AVX2")
+    check_native()
     with tempfile.TemporaryDirectory(prefix="lucent-rc1-") as directory:
         yield Path(directory)
 
@@ -198,7 +219,13 @@ def _compile_kernels(directory, *, nngp=False, multiprocess=False):
         _compile_library(directory, "quadrature", vector=True, openmp=openmp)
         field_kernel.build(directory)
 
-    cached_build(directory, names, openmp, compile_all)
+    try:
+        cached_build(directory, names, openmp, compile_all)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise NativeUnavailable(
+            "Native build failed. Check cc, OpenMP and glibc development files. "
+            "CPU batches can use --backend reference."
+        ) from exc
 
 
 @contextmanager

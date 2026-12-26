@@ -56,7 +56,7 @@ lucent map --variants qualified_variants.tsv --genes genes.tsv \
 lucent test --input section.npz --config hypothesis.json --output outputs/result.json
 ```
 
-4. For an entire section on a supported Linux or WSL installation, freeze the family before calibration. Review `plan/family.tsv` and the budgets in `plan/batch.json` before starting the potentially expensive batch.
+4. For an entire section, freeze the family before calibration. Review `plan/family.tsv` and the budgets in `plan/batch.json` before starting the potentially expensive batch.
 
 ```bash
 lucent prepare-batch --input section.npz --provenance outputs/provenance.json --section S1 --output plan
@@ -152,7 +152,7 @@ the seed to reproduce a run.
 
 ## Grouped two-stage calibration
 
-The optional Python API builds the four optimized RC1 kernels and routines on x86-64 Linux or WSL2. Install GCC with OpenMP and glibc development libraries on an AVX2-capable CPU. The standard CLI uses the fixed-budget reference implementation.
+The optional `optimized_session()` Python API builds the native RC1 kernels on x86-64 Linux or WSL2. It requires AVX2, a C compiler (`cc`, GCC with OpenMP recommended), glibc development files and `libmvec` with vector `erfc` (glibc 2.35 or a compatible backport). LUCENT checks SciPy function signatures and sample values before binding the kernels. See [the tested numerical environment](requirements-tested.txt). `lucent test` uses the fixed-budget reference implementation.
 
 This example takes a whole-section NPZ in the [input format](docs/inputs.md). Replace the example names with positive hypotheses from your section. Open one session per worker and reuse it across receiver groups.
 
@@ -178,7 +178,11 @@ reuses the most recent pool's fitting pairs and spatial factors when the
 section and ordered coordinates match. Each receptor keeps its own count
 fit and bootstrap refits. Output follows the original hypothesis-group order.
 
-On the same supported Linux platforms, `lucent batch` accepts a full-section NPZ and a JSON list of eligible positive hypotheses. Use the original section, labels, gene identifiers and hypothesis ID types to reproduce the corresponding grouped random streams.
+For `eigen` and `cpu-cholesky`, `--backend auto` (default) selects native acceleration when preflight succeeds. On Windows, macOS or a Linux host that fails these checks, it warns and uses the slower CPU reference implementation. Use `--backend reference` to skip compilation or `--backend native` to require acceleration. If compilation fails after preflight, correct the build environment or explicitly select `reference`. Batch samplers `nngp64` and `cuda-cholesky` require native kernels and are never replaced automatically.
+
+The JSON output records the selected `backend` and `sampler`. Both CPU backends share random keys, stage budgets, stopping rules and the full-family adjustment procedure. For exact replay, match the original sampler, operating system and numerical environment. In particular, valid eigenvector signs can differ between LAPACK builds, changing individual simulated fields and Monte Carlo counts even with the same seed. Python callers can pass `backend=` to `calibrate_batch()` and should guard multiprocess calls with `if __name__ == "__main__":`.
+
+`lucent batch` accepts a full-section NPZ and a JSON list of eligible positive hypotheses. Use the original section, labels, gene identifiers and hypothesis ID types to reproduce the corresponding grouped random streams.
 
 ```json
 {
@@ -197,7 +201,7 @@ OMP_THREAD_LIMIT=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 \
   --workers 8 --large-pool-blas-threads 1 --block-size 128
 ```
 
-In a multiprocess batch the native kernels are compiled once and loaded by each worker. With more receiver groups than workers, the earlier groups run both stages on the worker holding their geometry. For the final groups (up to one group per worker), the worker runs screening and the first deep block, and the coordinator distributes the remaining deep draws in blocks. Stopping decisions use draw order. A larger block amortizes dispatch overhead but can compute more unused draws near a stopping boundary.
+In a native multiprocess batch the kernels are compiled once and loaded by each worker. With more receiver groups than workers, the earlier groups run both stages on the worker holding their geometry. For the final groups (up to one group per worker), the worker runs screening and the first deep block, and the coordinator distributes the remaining deep draws in blocks. Stopping decisions use draw order. A larger block amortizes dispatch overhead but can compute more unused draws near a stopping boundary.
 
 Each worker loads the section and keeps its current receiver group in memory. Choose the worker count for the available memory and physical cores. The example limits OpenMP integration to one thread per worker. Pools above 768 points use the requested BLAS projection budget. For a few concurrent large pools, benchmark a larger BLAS budget within the available cores. The batch defaults are one worker and one projection thread. The single-group Python interface also accepts `large_pool_blas_threads` and retains its default of eight for large pools.
 

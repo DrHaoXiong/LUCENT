@@ -15,3 +15,15 @@ jobs:
       - run: python -m unittest discover -s tests -v
       - run: node tests/test_vector.cjs
       - run: python examples/synthetic.py --output outputs/example
+  portable-batch:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements-tested.txt .
+      - run: python -m unittest discover -s tests -p "test_batch_compat.py" -v

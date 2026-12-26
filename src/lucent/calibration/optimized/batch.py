@@ -8,7 +8,7 @@ from tempfile import mkdtemp
 from time import monotonic_ns
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from multiprocessing.util import Finalize
 
 import numpy as np
@@ -55,14 +55,14 @@ class _TracingPool(ProcessPoolExecutor):
 
 
 def _initialize(path, section, groups, threads, sampler, directory, ready):
-    from . import _Session
+    from . import _Session, _ReferenceSession
     global _data, _section, _groups, _threads, _session, _contexts, _key, _prepared
     _data = SpatialData.load(path)
     _section, _groups, _threads = section, groups, threads
     resources = ExitStack()
     Finalize(None, resources.close, exitpriority=10)
     ready.wait()
-    _session = _Session(directory, sampler)
+    _session = _ReferenceSession(sampler) if directory is None else _Session(directory, sampler)
     resources.callback(_session._release_geometry)
     _contexts = resources.enter_context(ExitStack())
     _key = None
@@ -169,13 +169,17 @@ def _deep_results(pool, key, promoted, k, prefix, deep, target, workers, block_s
 def calibrate_batch(section_path, section, groups, *, workers=1, large_pool_blas_threads=1,
                     block_size=128, shallow=(999, 1999), deep=(39999, 19999),
                     target=20, cutoff=.02, sampler="eigen", ultra=None, ultra_cutoff=.0001,
-                    checkpoint_dir=None):
+                    checkpoint_dir=None, backend="auto"):
     """Return ordered two-stage rows for {(receptor, region): {id: (ligand, sender)}}.
 
+    CPU batches use the native kernels when available or the reference
+    implementation on unsupported hosts. Set backend="native" to require
+    acceleration, or backend="reference" to avoid native compilation.
     Workers load the same full-section NPZ. Positive hypothesis IDs must be
     unique across this section. block_size counts outer draws per work unit.
     """
-    from . import _compile_kernels, _kernel_directory, optimized_session
+    from . import _compile_kernels, _kernel_directory, optimized_session, _ReferenceSession
+    from .compat import resolve_backend
     if not isinstance(section, str) or not section.strip():
         raise ValueError("Supply a nonempty section name")
     if any(not isinstance(budget, (tuple, list)) or len(budget) != 2 for budget in (shallow, deep)):
@@ -192,6 +196,7 @@ def calibrate_batch(section_path, section, groups, *, workers=1, large_pool_blas
         raise ValueError("Checkpoints require nngp64")
     if ultra is not None and sampler != "nngp64":
         raise ValueError("Optional third stage is only supported by nngp64")
+    backend = resolve_backend(backend, sampler)
     if not ids:
         return []
     # Schedule nearby work on the same receiver pool, then restore caller order.
@@ -209,7 +214,12 @@ def calibrate_batch(section_path, section, groups, *, workers=1, large_pool_blas
             return [by_id[i] for i in ids]
     if workers == 1:
         data = SpatialData.load(section_path)
-        with optimized_session(sampler=sampler) as session:
+        with ExitStack() as stack:
+            if backend == "reference":
+                session = _ReferenceSession(sampler)
+                stack.callback(session._release_geometry)
+            else:
+                session = stack.enter_context(optimized_session(sampler=sampler))
             by_id = {row["id"]: row for key in ordered_keys for row in session.calibrate_group(
                 data, section, *key, groups[key], large_pool_blas_threads=large_pool_blas_threads,
                 shallow=shallow, deep=deep, target=target, cutoff=cutoff)}
@@ -222,16 +232,22 @@ def calibrate_batch(section_path, section, groups, *, workers=1, large_pool_blas
     # Set LUCENT_TASK_TRACE_DIR to record monotonic task intervals per process.
     trace_parent = os.environ.get("LUCENT_TASK_TRACE_DIR")
     pool_type = partial(_TracingPool, trace_parent=trace_parent) if trace_parent else ProcessPoolExecutor
-    with _kernel_directory() as directory, ThreadPoolExecutor(1) as compiler, pool_type(
+    kernels = _kernel_directory() if backend == "native" else nullcontext()
+    with kernels as directory, ThreadPoolExecutor(1) as compiler, pool_type(
             workers, mp_context=ctx, initializer=_initialize,
             initargs=(section_path, section, groups, large_pool_blas_threads, sampler, directory, ready)) as pool:
         # Overlap compilation in the parent with interpreter startup and section I/O.
-        build = compiler.submit(_compile_kernels, directory, multiprocess=True)
+        build = None
+        if directory is None:
+            ready.set()
+        else:
+            build = compiler.submit(_compile_kernels, directory, multiprocess=True)
         try:
             completed = [pool.submit(_complete, key, shallow, deep, target, cutoff) for key in bulk]
             tasks = {pool.submit(_screen, key, shallow, deep, target, cutoff, block_size): key
                      for key in tail}
-            build.result()
+            if build is not None:
+                build.result()
         finally:
             ready.set()
         by_id = {}

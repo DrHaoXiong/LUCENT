@@ -148,7 +148,7 @@ Depth defaults to the sum before endpoint selection. If the matrix has already l
 
 ## 6. Calibrate a complete section family
 
-Use the grouped backend on Linux x86-64 or WSL2 with GCC, OpenMP and AVX2. These small budgets exercise the example from steps 1 and 2 only.
+The default CPU batch runs on Linux, macOS and Windows. Use `--backend reference` to bypass native compilation or `--backend native` to require [Linux acceleration](../README.md#parallel-section-batches). Check the selected backend in the results JSON. These small budgets exercise the example from steps 1 and 2 only.
 
 ```bash
 echo '{"shallow":[19,19],"deep":[39,39],"target":3,"cutoff":1}' > quick.json

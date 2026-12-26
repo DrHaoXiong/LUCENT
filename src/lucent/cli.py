@@ -41,6 +41,8 @@ def main(argv=None):
         command.add_argument('--sampler', choices=samplers, default='eigen',
                              help='Gaussian field sampler (default: eigen on CPU)')
     batch.add_argument('--checkpoint-dir', type=Path, help='Resume validated NNGP64 blocks in this directory')
+    batch.add_argument('--backend', choices=('auto', 'native', 'reference'), default='auto',
+                       help='CPU backend (auto prefers native Linux kernels). NNGP64 and CUDA require native.')
     batch.add_argument('--workers', type=int, default=1, help='Worker processes, or shared-memory threads for nngp64')
     batch.add_argument('--large-pool-blas-threads', type=int, default=1,
                        help='BLAS threads per worker for large-pool projection and CPU Cholesky factorization (above 768 points)')
@@ -108,6 +110,7 @@ def main(argv=None):
             adjust(args.family, args.results, args.output, args.stage)
         elif args.command == 'batch':
             from .calibration.optimized.batch import calibrate_batch
+            from .calibration.optimized.compat import resolve_backend
             config_bytes = args.config.read_bytes()
             cfg = json.loads(config_bytes)
             section = cfg.pop('section')
@@ -136,14 +139,15 @@ def main(argv=None):
                 if args.output.exists():
                     raise ValueError('Choose a new batch result path')
                 check_plan(prepared, section, planned, input_sha)
-            rows = calibrate_batch(args.input, section, groups, workers=args.workers,
+            backend = resolve_backend(args.backend, args.sampler)
+            rows = calibrate_batch(args.input, section, groups, workers=args.workers, backend=backend,
                                    large_pool_blas_threads=args.large_pool_blas_threads,
                                    block_size=args.block_size, sampler=args.sampler,
                                    checkpoint_dir=args.checkpoint_dir, **cfg)
             records = [{k: asdict(v) if k in ('shallow', 'deep', 'ultra') and v is not None else v
                         for k, v in row.items()} for row in rows]
             metadata = dict(prepared=prepared, settings=cfg) if prepared is not None else {}
-            write_json(args.output, dict(section=section, rows=records, workers=args.workers, **metadata,
+            write_json(args.output, dict(section=section, rows=records, workers=args.workers, backend=backend, **metadata,
                        large_pool_blas_threads=args.large_pool_blas_threads, block_size=args.block_size,
                        software_version=__version__, input_sha256=input_sha, sampler=args.sampler,
                        config_sha256=hashlib.sha256(config_bytes).hexdigest()))

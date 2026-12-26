@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 
 import numpy as np
-from scipy.special import cython_special
+from .compat import special_pointers
 from ..refit import innovations
 
 
@@ -20,7 +20,7 @@ def build(directory):
                     "-fPIC", "-shared", str(source), "-o", str(path), "-lm"], check=True)
 
 
-def load(directory):
+def load(directory, pointers=None):
     lib = ctypes.CDLL(str(Path(directory) / "layer4.so"))
     p, i, long = ctypes.c_void_p, ctypes.c_int, ctypes.c_int64
     for name, args in [
@@ -36,11 +36,8 @@ def load(directory):
         [i, i, p, p, p, ctypes.c_double, ctypes.c_double, i, i] + [p]*6 + [i] + [p]*5
     )
     lib.spatial_score_rows.restype = i
-    get = ctypes.pythonapi.PyCapsule_GetPointer
-    get.argtypes = [ctypes.py_object, ctypes.c_char_p]
-    get.restype = p
-    lib.bind_normal(*(get(cython_special.__pyx_capi__[name], b"double (double, int __pyx_skip_dispatch)")
-                      for name in ("__pyx_fuse_1ndtr","ndtri")))
+    cdf, quantile, _ = special_pointers() if pointers is None else pointers
+    lib.bind_normal(cdf, quantile)
     return lib
 
 
