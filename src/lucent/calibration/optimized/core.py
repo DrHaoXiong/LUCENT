@@ -8,10 +8,10 @@ from ..refit import innovations
 def seed(role,*key):
     return int.from_bytes(hashlib.sha256(json.dumps(["RC1_DEEP_V1",role,*key]).encode()).digest()[:16],"little")
 
-def screen_limit(budget,alpha="0.02"):
+def screen_limit(budget,alpha="0.005"):
     return int(Fraction(alpha)*(budget+1))
 
-def screen(stream,budget=1999,alpha="0.02"):
+def screen(stream,budget=1999,alpha="0.005"):
     limit=screen_limit(budget,alpha)
     hits=0
     for done,event in enumerate(stream,1):

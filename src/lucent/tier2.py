@@ -5,6 +5,7 @@ from scipy.spatial import cKDTree
 from .calibration import calibrate_count_reference
 from .calibration.stratified import StratifiedBackend
 from .calibration.refit import calibrate_count_reference_multi
+from .provenance import parse_subunits
 from .spatial import positive_ranks
 
 
@@ -131,9 +132,17 @@ def evaluate(data, prepared, settings, backend, config, seed):
     receptor = positive_ranks(data.counts[:, gi])
     same = h['sender'] == h['receiver']
     if platform == 'visium':
-        depth = data.total_depth.astype(float) - raw_l
-        if li != gi:
-            depth -= data.counts[:, gi]
+        raw_derived = getattr(data, 'derived_genes', None)
+        derived = set(raw_derived.tolist()) if raw_derived is not None else set()
+        exclude = set()
+        for endpoint, idx in ((h['ligand'], li), (h['receptor'], gi)):
+            if endpoint in derived and ':' in endpoint:
+                subs = parse_subunits(endpoint, ':')
+                if all(s in genes and s not in derived for s in subs):
+                    exclude.update(genes.index(s) for s in subs)
+                    continue
+            exclude.add(idx)
+        depth = data.total_depth.astype(float) - data.counts[:, sorted(exclude)].sum(axis=1, dtype=float)
         if np.any(depth < 0):
             raise ValueError('total depth is below the tested endpoint counts')
         receiver_labels = composition_strata(data.composition[pool], depth[pool])
@@ -171,8 +180,7 @@ def evaluate(data, prepared, settings, backend, config, seed):
                                                    prepared['outside'], reference, seed=seed, config=config)
             else:
                 result = shared[name]
-            result.update(version='RC1-stratified', status='STRATIFIED_REFERENCE',
-                          implementation_revision='tier2-v1')
+            result.update(reference='stratified')
         if 'score' not in result:
             result['score'] = float(c @ receptor[pool]) if len(ri) else None
         output['readouts'][name] = dict(score=result['score'], strata=strata, calibration=result)

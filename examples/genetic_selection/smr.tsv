@@ -1,0 +1,4 @@
+locus_id	gene_id	build	source	version	tissue	signal_id	metric	score	HEIDI.P
+L1	G1	GRCh37	SMR	demo	colon	S1	SMR.P_adj	0.02	0.21
+L1	G2	GRCh37	SMR	demo	colon	S2	SMR.P_adj	0.01	0.02
+L1	G3	GRCh37	SMR	demo	colon	S2	SMR.P_adj	0.12	0.74

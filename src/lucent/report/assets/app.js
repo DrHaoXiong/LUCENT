@@ -4,7 +4,7 @@
   const finite = value => typeof value === 'number' && Number.isFinite(value);
   const probability = value => finite(value) && value >= 0 && value <= 1;
   const resultFor = (unit, version) => unit && unit.versions ? unit.versions[version] || null : null;
-  const unavailableStatus = status => /degenerate|missing[_ -]?context|no[_ -]?structural[_ -]?edges|missing[_ -]?state|unavailable|ineligible|insufficient|failed|error|unsupported|not[_ -]?evaluable|\u4e0d\u53ef\u7528|\u4e0d\u8db3/i.test(String(status || ''));
+  const unavailableStatus = status => /degenerate|missing[_ -]?context|no[_ -]?structural[_ -]?edges|missing[_ -]?state|unavailable|ineligible|insufficient|failed|error|unsupported|not[_ -]?evaluable/i.test(String(status || ''));
   const evaluable = result => !!result && result.evaluable !== false && !unavailableStatus(result.status) && probability(result.p);
   function adjustment(version) {
     const method = String(version && version.adjustment_method || '').trim();
@@ -18,7 +18,7 @@
   function missingLabel(result) {
     if (!result) return 'No result in this version';
     const status = String(result.status || '');
-    if (unavailableStatus(status) || result.evaluable === false && !/not[_ -]?computed|not[_ -]?run|pending|planned|\u672a\u8ba1\u7b97|\u672a\u8fd0\u884c/i.test(status)) return 'Not evaluable';
+    if (unavailableStatus(status) || result.evaluable === false && !/not[_ -]?computed|not[_ -]?run|pending|planned/i.test(status)) return 'Not evaluable';
     return 'Not computed';
   }
   function displayStatus(status, record) {

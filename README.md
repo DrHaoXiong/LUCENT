@@ -9,7 +9,7 @@ LUCENT connects trait-associated loci to ligand–receptor channels and ordered 
 
 For large receiver pools, see [parallel NNGP64 sampling](#optional-parallel-nngp64-sampling-for-large-pools) and the [100,000-location benchmark](#scaling-check-with-100000-receiver-locations).
 
-**Modular version 0.2.1** retains R8. The [section-family tutorial](docs/tutorial.md#6-calibrate-a-complete-section-family) covers explicit family preparation, staged calibration, BH/BY and cross-section tracking. The [v0.2.0 workflow](https://github.com/DrHaoXiong/LUCENT/tree/v0.2.0) and [original preprint archive](https://doi.org/10.5281/zenodo.25295626) remain available for reproducibility.
+**Version 0.2.1** provides the LUCENT CLI and Python API, including explicit family preparation, staged calibration, BH/BY adjustment, parallel NNGP64 sampling and cross-section tracking (see the [section-family tutorial](docs/tutorial.md#6-calibrate-a-complete-section-family)). The [v0.2.0 snapshot](https://github.com/DrHaoXiong/LUCENT/tree/v0.2.0) and [Zenodo archive](https://doi.org/10.5281/zenodo.25603097) remain available for reproducibility.
 
 ## Install
 
@@ -20,7 +20,7 @@ python -m pip install .
 lucent --help
 ```
 
-`requirements-tested.txt` records the dependency versions used to verify the frozen numerical example.
+`requirements-tested.txt` records the tested numerical dependency versions.
 
 ## Run the example
 
@@ -34,13 +34,13 @@ The offline report combines the supplied tissue map and annotations, candidate c
 
 In a multi-section bundle, set `metadata.default_section_id` to the source section. Each target map uses only `donor_evidence` for the selected candidate and version that names that single section. Score-only targets have no p value.
 
-A donor may have separate records for multiple sections. Donor summaries remain separate from map statistics. Earlier reports could display the source statistic on target maps. To refresh a saved report, run `lucent report --input old_report/downloads/bundle.json --output refreshed_report` with the modular version.
+A donor may have separate records for multiple sections; donor summaries remain separate from section map statistics. Existing report bundles can be re-exported with `lucent report --input report/downloads/bundle.json --output refreshed_report`.
 
 The spatial toolbar exports **SVG**, **PDF** and **PNG**. SVG retains editable vectors. PDF opens a figure-only view: choose **Save as PDF**, select the browser's PDF destination and disable headers and footers. Exports retain the current zoom, channel, color mode and legends. Points, edges and text remain vectors; an optional tissue image retains its original raster representation.
 
 ## Use your data
 
-1. Prepare GWAS variants that pass the chosen QC and locus/LD qualification rules, gene coordinates on the same assembly, and a direct ligand–receptor catalogue.
+1. Prepare GWAS variants that pass the chosen QC and locus/LD qualification rules, gene coordinates on the same assembly, and a ligand–receptor catalogue (single-gene or multi-subunit complex endpoints such as `ITGA6:ITGB4`, configurable via `--complex-delimiter`).
 2. Construct the genetic ledger:
 
 ```bash
@@ -72,7 +72,7 @@ lucent report --input report_bundle.json --output outputs/report
 
 Follow the [practical tutorial](docs/tutorial.md) for an end-to-end example and spatial input preparation. See [input formats](docs/inputs.md) for the complete input requirements. The Python API exposes the same mapping and calibration routines.
 
-For an annotated H5AD section, install `.[h5ad]` and use `lucent prepare-spatial` with a saved graph or an explicit `--k 8`. Prepared NPZ inputs do not require this optional dependency.
+For an annotated H5AD section, install `.[h5ad]` and use `lucent prepare-spatial` with a saved graph or an explicit `--k 8` (adding `--complex-agg min` or `--complex-agg geom` when synthesizing multi-subunit complex endpoints, or `SpatialData.with_complexes()` in Python). Prepared NPZ inputs do not require this optional dependency.
 
 For a selected interface, use the optional [stratified receiver reference](docs/stratified-reference.md) to assess coordination after accounting for measured tissue gradients.
 
@@ -95,7 +95,7 @@ Paper-specific benchmarks, figure scripts and research datasets belong to the ac
 
 ## Reproducibility and archived data
 
-The DOI below identifies the archived snapshot. Cite the Git commit separately when using the modular code. The [v0.2.0 Zenodo archive](https://doi.org/10.5281/zenodo.25603097) contains [the archived software](https://github.com/DrHaoXiong/LUCENT/tree/v0.2.0), selected GWAS and spatial inputs, the CAD tutorial and supplementary results. To restore split archives, download their numbered parts with `restore_archives.py` and `SHA256SUMS.txt` and run `python restore_archives.py` (Python 3.11 or later). See the archived README for source terms and verification instructions.
+The DOI below identifies the archived snapshot. Cite the Git commit separately when using the v0.2.1 codebase. The [v0.2.0 Zenodo archive](https://doi.org/10.5281/zenodo.25603097) contains [the archived software](https://github.com/DrHaoXiong/LUCENT/tree/v0.2.0), selected GWAS and spatial inputs, the CAD tutorial and supplementary results. To restore split archives, download their numbered parts with `restore_archives.py` and `SHA256SUMS.txt` and run `python restore_archives.py` (Python 3.11 or later). See the archived README for source terms and verification instructions.
 
 ## Citation
 
@@ -152,7 +152,7 @@ the seed to reproduce a run.
 
 ## Grouped two-stage calibration
 
-The optional `optimized_session()` Python API builds the native RC1 kernels on x86-64 Linux or WSL2. It requires AVX2, a C compiler (`cc`, GCC with OpenMP recommended), glibc development files and `libmvec` with vector `erfc` (glibc 2.35 or a compatible backport). LUCENT checks SciPy function signatures and sample values before binding the kernels. See [the tested numerical environment](requirements-tested.txt). `lucent test` uses the fixed-budget reference implementation.
+The optional `optimized_session()` Python API builds the native C kernels on x86-64 Linux or WSL2. It requires AVX2, a C compiler (`cc`, GCC with OpenMP recommended), glibc development files and `libmvec` with vector `erfc` (glibc 2.35 or a compatible backport). LUCENT checks SciPy function signatures and sample values before binding the kernels. See [the tested numerical environment](requirements-tested.txt). `lucent test` uses the fixed-budget reference implementation.
 
 This example takes a whole-section NPZ in the [input format](docs/inputs.md). Replace the example names with positive hypotheses from your section. Open one session per worker and reuse it across receiver groups.
 
@@ -235,10 +235,7 @@ measure on your data. Each active worker needs its own innovation and
 rank buffers. Setup, warm sampling and complete workflow time can differ
 substantially.
 
-The same batch JSON works with all samplers for two-stage calibration.
-For a three-stage NNGP64 run, the following settings can be added alongside
-`section` and `hypotheses`. Specify `cutoff` explicitly for this protocol.
-The legacy two-stage API retains its 0.02 default for compatibility. Both examples and `prepare-batch` explicitly use 0.005. The [tutorial](docs/tutorial.md#6-calibrate-a-complete-section-family) explains the historical CAD exception and the reporting rules.
+The same batch JSON works with all samplers for two-stage calibration (default screening cutoff 0.005). For a three-stage NNGP64 run, add `ultra` and `ultra_cutoff` alongside `section` and `hypotheses` (see the [section-family tutorial](docs/tutorial.md#6-calibrate-a-complete-section-family)).
 
 ```json
 {
@@ -255,11 +252,12 @@ See [NNGP64 implementation, reporting and restart guidance](docs/nngp64.md).
 
 ### Scaling check with 100,000 receiver locations
 
-With [R8 (067b304)](https://github.com/DrHaoXiong/LUCENT/commit/067b3046b87b846149eb519eb659598dff97aa6d),
-one cold-start NNGP64 query completed all three stages in **1 h 00 min 05 s**
+In a cold-start engineering stress test on 100,000 pooled receiver locations,
+`nngp64` completed all three calibration stages for an extreme-tail query
+(`observed_hits = 0`, exhausting all 1,999 screening draws) in **1 h 00 min 05 s**
 with **4.23 GiB peak process RSS** on an Intel Core i9-10980XE using 16 CPU
-threads under WSL2. The run generated 5,257,980 spatial fields and performed
-60,942 outer refits. The fitted spatial fraction was 0.90.
+threads under WSL2, generating 5,257,980 spatial fields and performing 60,942
+outer refits (fitted spatial fraction 0.90).
 
 | Stage | Outer draws | Spatial fields generated | Stage time (s) | p |
 | --- | ---: | ---: | ---: | ---: |
@@ -267,10 +265,11 @@ threads under WSL2. The run generated 5,257,980 spatial fields and performed
 | Deep | 19,999 | 456,069 | 351.54 | 0.0001 |
 | Ultra | 99,999 | 4,767,864 | 3,188.58 | 0.00007 |
 
-Total elapsed time was 3,605.41 s, including 37.06 s outside the three stages.
-With the same inputs, simulation budgets and CPU affinity, the original run
-took 17,585.59 s (4.88-fold speedup, one run per implementation). Scores,
-outer hit indices, stopping counts and p values matched at every stage.
+Total elapsed time was 3,605.41 s, including 37.06 s for startup, native
+compilation, geometry preparation and output writing. Ultra accounted for 88.4%
+of total runtime; ordinary non-advancing null queries terminate much earlier
+under the 20-hit sequential stopping rule, and non-positive contrasts require no
+simulation.
 
 The benchmark pooled 50,000 distinct receiver locations from each of two
 SEA-AD MTG MERFISH sections. All 126,493 cells contributed to pooled ranks.
@@ -278,8 +277,7 @@ Directed eight-neighbor graphs were built separately within each section,
 with no cross-section edges. The SOX6 and RBFOX3 measurements served as a
 computational probe. The pooled result has no cell-type-specific interpretation.
 
-The cold run used a monotonic timer from script startup through result writing,
-including input loading, native compilation, geometry preparation and checkpoint
-writes. Data preparation and graph construction preceded timing. This is one
-query on one machine. Whole-family runtime depends on receiver groups, spatial
-fits and how many hypotheses advance. Ultra accounted for about 88% of this run.
+Whole-family runtime scales with the number of distinct `(receptor, receiver_label)`
+groups, receiver pool sizes (typically an order of magnitude smaller per cell
+type than the pooled 100,000-cell stress test) and how many extreme-tail
+hypotheses advance to deep or ultra-deep stages.

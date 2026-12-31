@@ -105,8 +105,30 @@ def core_mapping(variants, genes, *, window_bp=50_000):
     return output
 
 
-def nominate_channels(mapping, catalogue):
-    """Join direct single-gene channels to every supporting mapping record."""
+def parse_subunits(endpoint, delimiter=':'):
+    """Split a single-gene or multi-subunit complex endpoint into unique subunit IDs."""
+    if not isinstance(endpoint, str) or not endpoint.strip():
+        raise ValueError('endpoint identifier must be a nonempty string')
+    name = endpoint.strip()
+    if not delimiter or delimiter not in name:
+        return (name,)
+    parts = [part.strip() for part in name.split(delimiter)]
+    if any(not part for part in parts) or len(set(parts)) != len(parts):
+        raise ValueError(f'invalid multi-subunit endpoint: {endpoint!r}')
+    return tuple(parts)
+
+
+def endpoint_genes(channels, *, complex_delimiter=':'):
+    """Return sorted unique constituent gene IDs across single-gene or complex channels."""
+    genes = set()
+    for channel in channels:
+        for endpoint in ('ligand', 'receptor'):
+            genes.update(parse_subunits(channel[endpoint], complex_delimiter))
+    return sorted(genes)
+
+
+def nominate_channels(mapping, catalogue, *, complex_delimiter=':'):
+    """Join direct single-gene or multi-subunit channels to supporting mapping records."""
     by_gene = {}
     for record in mapping:
         by_gene.setdefault(record['gene_id'], []).append(record)
@@ -120,8 +142,16 @@ def nominate_channels(mapping, catalogue):
             continue
         links = []
         for endpoint in ('ligand', 'receptor'):
-            links.extend({**row, 'channel_id': channel['channel_id'], 'endpoint_role': endpoint}
-                         for row in by_gene.get(channel[endpoint], []))
+            subunits = parse_subunits(channel[endpoint], complex_delimiter)
+            if len(subunits) > 1:
+                channel[f'{endpoint}_subunits'] = list(subunits)
+            for subunit in subunits:
+                for row in by_gene.get(subunit, []):
+                    entry = {**row, 'channel_id': channel['channel_id'], 'endpoint_role': endpoint}
+                    if len(subunits) > 1:
+                        entry['endpoint_gene'] = subunit
+                        entry['endpoint_complex'] = channel[endpoint]
+                    links.append(entry)
         if links:
             channels.append(channel)
             ledger.extend(links)

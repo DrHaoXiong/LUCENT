@@ -1,4 +1,4 @@
-"""Grouped RC1 calibration with optional native Linux kernels."""
+"""Grouped calibration with optional native Linux kernels."""
 from contextlib import contextmanager
 from functools import partial
 import ctypes as ct
@@ -199,7 +199,7 @@ class _ReferenceSession(_Session):
 def _kernel_directory():
     """Keep a private native-library directory alive until its workers exit."""
     check_native()
-    with tempfile.TemporaryDirectory(prefix="lucent-rc1-") as directory:
+    with tempfile.TemporaryDirectory(prefix="lucent-kernels-") as directory:
         yield Path(directory)
 
 

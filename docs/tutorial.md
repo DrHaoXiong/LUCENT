@@ -118,7 +118,7 @@ np.savez_compressed('section.npz', counts=counts, genes=genes,
                     sender=sender, receiver=receiver)
 ```
 
-For an existing QC-passed H5AD file, install the optional H5AD reader. To reuse a previously constructed graph, supply `--graph`. `genes.txt` contains one requested gene identifier per line without a header. The graph NPZ contains `unit_ids` in H5AD observation order and `sender`/`receiver` directed edge indices (the historical names `sender_index`/`receiver_index` are also accepted):
+For an existing QC-passed H5AD file, install the optional H5AD reader. To reuse a previously constructed graph, supply `--graph`. `genes.txt` contains one requested gene identifier per line without a header. The graph NPZ contains `unit_ids` in H5AD observation order and `sender`/`receiver` directed edge indices (the alternative names `sender_index`/`receiver_index` are also accepted):
 
 ```bash
 python -m pip install '.[h5ad]'
@@ -158,17 +158,16 @@ lucent batch --input outputs/example/section.npz --config plan/batch.json --outp
 lucent adjust --family plan/family.tsv --results rows.json --stage deep --output adjusted.tsv
 ```
 
-Check the channel list, section, labels and budgets before calibration. The family contains every mapped channel times every ordered pair of observed labels, including equal labels. Only evaluable positive contrasts enter the batch. Missing and nonpositive hypotheses and unpromoted rows stay in the correction denominator with input 1. Blank stage p values indicate that the stage was not run. The adjustment checks the frozen family and expected positive results before computing BH and BY. Keep the original files. Edited or truncated families, unrelated results and legacy unpaired batches are rejected.
+Check the channel list, section, labels and budgets before calibration. The family contains every mapped channel times every ordered pair of observed labels, including equal labels. Only evaluable positive contrasts enter the batch. Missing and nonpositive hypotheses and unpromoted rows stay in the correction denominator with input 1. Blank stage p values indicate that the stage was not run. The adjustment checks the frozen family and expected positive results before computing BH and BY. Keep the original files. Edited or truncated families, unrelated results and unpaired batches are rejected.
 
-Omit `--settings` for the two-stage budgets (999, 1999) and (39999, 19999), a 20-hit stopping rule and screening cutoff 0.005. The older direct batch API defaults to 0.02. Preserve the settings and the recorded sampler alongside the result. For three stages, pass `--settings` with `{"ultra":[249999,99999],"ultra_cutoff":0.0001}` and use `--sampler nngp64` in `batch`. The public grouped third stage requires NNGP64. Published primary analyses used exact sampling. Newly generated IDs, graph ties and sampler choice can change Monte Carlo realizations.
+Omit `--settings` for the two-stage budgets (999, 1999) and (39999, 19999), a 20-hit stopping rule and screening cutoff 0.005. Preserve the settings and the recorded sampler alongside the result. For three stages, pass `--settings` with `{"ultra":[249999,99999],"ultra_cutoff":0.0001}` and use `--sampler nngp64` in `batch`. The public grouped third stage requires NNGP64. Published primary analyses used exact sampling. Newly generated IDs, graph ties and sampler choice can change Monte Carlo realizations.
 
 | Required reporting choice | Input for eligible rows |
 | --- | --- |
 | `--stage deep` | Saved deep p for rows promoted at the configured screening cutoff |
 | `--stage ultra` | Saved ultra p for rows reaching that stage |
-| `--stage cad-combined` | Restrict to screening p ≤ 0.005. Substitute ultra p when deep p ≤ 0.0001, otherwise retain deep p |
 
-CRC, AD and AMD used stage-specific adjustment. Earlier CAD runs advanced at 0.02 for additional calibration, but only rows at or below 0.005 entered the combined CAD rule. The additional UKB rows used 0.005 directly. Use a separate output path for each reporting rule.
+All applications use stage-specific full-family BH adjustment (`--stage deep` when the deep resolution floor suffices, or `--stage ultra` for large families requiring finer tail resolution). Use a separate output path for each reporting rule.
 
 ## 7. Track selected interfaces across sections
 

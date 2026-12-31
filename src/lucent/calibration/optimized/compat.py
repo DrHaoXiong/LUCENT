@@ -11,7 +11,7 @@ from scipy import special
 
 
 class NativeUnavailable(RuntimeError):
-    """The local machine cannot load the native RC1 kernels."""
+    """The local machine cannot load the optional native kernels."""
 
 
 def special_pointers():
@@ -45,20 +45,20 @@ def special_pointers():
 
 def check_native():
     if platform.system() != "Linux" or platform.machine() not in {"x86_64", "AMD64"}:
-        raise NativeUnavailable("Native RC1 requires x86-64 Linux (including WSL2)")
+        raise NativeUnavailable("Native LUCENT kernels require x86-64 Linux (including WSL2)")
     try:
         flags = Path("/proc/cpuinfo").read_text().split()
     except OSError as exc:
         raise NativeUnavailable("Cannot check AVX2 in /proc/cpuinfo") from exc
     if "avx2" not in flags:
-        raise NativeUnavailable("Native RC1 requires AVX2")
+        raise NativeUnavailable("Native LUCENT kernels require AVX2")
     if not shutil.which("cc"):
-        raise NativeUnavailable("Native RC1 requires a C compiler (cc, GCC recommended)")
+        raise NativeUnavailable("Native LUCENT kernels require a C compiler (cc, GCC recommended)")
     try:
         # Probe the actual symbol; a version string alone misses vendor backports.
         getattr(ct.CDLL("libmvec.so.1"), "_ZGVdN4v_erfc")
     except (OSError, AttributeError) as exc:
-        raise NativeUnavailable("Native RC1 requires libmvec with vector erfc (glibc >= 2.35)") from exc
+        raise NativeUnavailable("Native LUCENT kernels require libmvec with vector erfc (glibc >= 2.35)") from exc
     special_pointers()
 
 

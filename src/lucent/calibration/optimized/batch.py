@@ -168,7 +168,7 @@ def _deep_results(pool, key, promoted, k, prefix, deep, target, workers, block_s
 
 def calibrate_batch(section_path, section, groups, *, workers=1, large_pool_blas_threads=1,
                     block_size=128, shallow=(999, 1999), deep=(39999, 19999),
-                    target=20, cutoff=.02, sampler="eigen", ultra=None, ultra_cutoff=.0001,
+                    target=20, cutoff=.005, sampler="eigen", ultra=None, ultra_cutoff=.0001,
                     checkpoint_dir=None, backend="auto"):
     """Return ordered two-stage rows for {(receptor, region): {id: (ligand, sender)}}.
 

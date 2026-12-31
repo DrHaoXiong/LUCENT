@@ -6,7 +6,7 @@ from scipy.stats import false_discovery_control
 def adjust_family(family_ids, eligible_ids, results):
     """Require one two-stage result per evaluable positive contrast in the family.
 
-    The caller supplies the frozen full family and the corresponding positive
+    The caller supplies the complete prepared family and the corresponding positive
     contrast IDs. This rejects incomplete runs instead of imputing unrun tests.
     """
     family = tuple(family_ids)

@@ -1,0 +1,3 @@
+locus_id	gene_id	build	source	version	tissue	signal_id	metric	score
+L1	G1	GRCh37	COLOC	demo	brain	S1	PP.H4	0.91
+L1	G3	GRCh37	COLOC	demo	brain	S2	PP.H4	0.65

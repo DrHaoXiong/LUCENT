@@ -14,7 +14,7 @@ All tables are tab-separated. Use consistent chromosome names, gene identifiers 
 
 When the source reports `p_value` as zero because the probability was not represented, include its original finite `neglog10p` (the source's −log₁₀(p)); it must pass the same genome-wide significance threshold. Mapping records retain `p_value_raw`, `neglog10p` and `p_value_status`, with `p_value` set to null rather than an exact zero. An explicitly supplied positive value below floating-point range is likewise retained as source text. A zero without a qualifying source `neglog10p` is rejected; no probability floor is imputed.
 
-Core mapping retains gene-body overlaps and links within the configured distance from a gene interval (50 kb by default). If a locus has no such links, nearest-gene mapping is applied to its eligible variants, retaining ties. Channels enter when at least one endpoint has a link. The output preserves all variant, locus and endpoint records, with a deduplicated channel list. These commands use single-gene ligand and receptor endpoints.
+Core mapping retains gene-body overlaps and links within the configured distance from a gene interval (50 kb by default). If a locus has no such links, nearest-gene mapping is applied to its eligible variants, retaining ties. Channels enter when at least one endpoint (or constituent subunit of a multi-subunit complex) has a link. The output preserves all variant, locus and endpoint records, with a deduplicated channel list. Both single-gene catalogues (such as Direct ConnectomeDB2025) and custom multi-subunit complex catalogues (e.g. `LAMA3:LAMB3:LAMC2` or `ITGA6:ITGB4`, configurable via `--complex-delimiter`, default `:`) are supported; complex links record `endpoint_gene` and `endpoint_complex` alongside subunit lists (`ligand_subunits` / `receptor_subunits`) on the channel entry.
 
 `provenance.json` contains `mapping_records`, `channels` and `genetic_links`. Missing PIP values remain null. Additional input columns are retained in the mapping records.
 
@@ -32,7 +32,7 @@ Core mapping retains gene-body overlaps and links within the configured distance
 
 Keep all QC-passed spots/cells of the section, including zero counts. Gene columns may be restricted to the channels of interest. Build the graph over the full section before selecting ordered labels. `lucent.spatial.directed_knn` provides a k-nearest-neighbour graph (default k=8); saved graphs can also be supplied directly.
 
-`lucent prepare-spatial` converts one QC-passed H5AD section with either `--k` or a previously built graph into this NPZ format. A supplied graph NPZ must include string `unit_ids` in exactly the H5AD observation order and directed `sender`/`receiver` arrays (or `sender_index`/`receiver_index`). The converter checks their alignment, retains all observations and edges, and selects only the requested measured gene columns. It requires the optional `h5ad` dependency; ordinary NPZ use does not. See the [tutorial](tutorial.md#5-prepare-a-spatial-section-from-your-own-data).
+`lucent prepare-spatial` converts one QC-passed H5AD section with either `--k` or a previously built graph into this NPZ format. A supplied graph NPZ must include string `unit_ids` in exactly the H5AD observation order and directed `sender`/`receiver` arrays (or `sender_index`/`receiver_index`). The converter checks their alignment, retains all observations and edges, and selects only the requested measured gene columns. For multi-subunit complex catalogues, pass `--complex-agg min` (limiting-subunit minimum) or `--complex-agg geom` (zero-preserving rounded geometric mean, with optional `--complex-delimiter`, default `:`) so complex entries in `--genes-file` are aggregated into zero-preserving integer count columns before saving; in Python, `SpatialData.with_complexes(...)` and `aggregate_complex_counts(...)` expose the same rules. It requires the optional `h5ad` dependency; ordinary NPZ use does not. See the [tutorial](tutorial.md#5-prepare-a-spatial-section-from-your-own-data).
 
 Select a section before constructing edges with `--section-key` and `--section-id`. A saved graph must contain only that section. Counts come from X, a named layer or `--raw` (raw.X and raw.var_names). The NPZ records the count, depth and graph sources. `total_depth` defaults to row sums over **all features in that input matrix**. For a filtered assay, supply the original total via `--depth-key`. Visium Tier 2 also needs `--composition-key`. Missing features listed with `--allow-missing-genes` are saved as `missing_genes` and excluded from the count matrix. Request every mapped endpoint, including those you expect to be absent.
 
@@ -53,7 +53,7 @@ Example `hypothesis.json`:
 
 The receiver pool includes every spot/cell carrying the receiver label, including those with no selected edge. The geometry requires at least nine receiver observations. Hypotheses with no edges, insufficient receiver observations or a degenerate expression contrast are returned as unavailable with a reason. For evaluable nonpositive scores, the one-sided probability is 1.
 
-`threads` controls probability integration workers; dense linear algebra uses the frozen backend's own thread limits. Covariance storage grows quadratically with receiver-pool size. Results include the raw product, marginal product, centered score, receiver and edge counts, seed, calibration telemetry and input/configuration SHA-256 hashes.
+`threads` controls probability integration workers; dense linear algebra uses the backend's own thread limits. Covariance storage grows quadratically with receiver-pool size. Results include the raw product, marginal product, centered score, receiver and edge counts, seed, calibration telemetry and input/configuration SHA-256 hashes.
 
 ## Python API
 
@@ -68,7 +68,7 @@ result = test_hypothesis(
 )
 ```
 
-The lower-level `lucent.calibration.calibrate_count_reference` accepts a complete receiver count vector, centered contrast, full-section count categories, outside-pool histogram and count backend. It retains the paper implementation's numerical metadata, including the internal implementation identifier `RC1`.
+The lower-level `lucent.calibration.calibrate_count_reference` accepts a complete receiver count vector, centered contrast, full-section count categories, outside-pool histogram and count backend.
 
 ## Reports
 

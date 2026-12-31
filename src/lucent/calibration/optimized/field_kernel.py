@@ -1,4 +1,4 @@
-"""Optional float64 inner field kernel for a frozen receiver pool."""
+"""Optional float64 inner field kernel for a fixed receiver pool."""
 import ctypes
 from queue import Empty
 from pathlib import Path

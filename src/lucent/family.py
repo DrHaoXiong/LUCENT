@@ -75,7 +75,7 @@ def prepare_batch(path, provenance, section, output, settings=None):
         raise ValueError('Supply a section name and a nonempty mapped channel list')
     if any(not isinstance(c, dict) or any(not isinstance(c.get(k), str) or not c[k].strip()
            for k in ('channel_id', 'ligand', 'receptor')) for c in channels):
-        raise ValueError('Expected single-gene channels with nonempty IDs')
+        raise ValueError('Expected channels with nonempty IDs')
     if len({c['channel_id'] for c in channels}) != len(channels):
         raise ValueError('Duplicate channel IDs')
     cfg = dict(shallow=[999, 1999], deep=[39999, 19999], target=20, cutoff=.005)
@@ -118,7 +118,7 @@ def prepare_batch(path, provenance, section, output, settings=None):
     score_rows(data, rows)
     family, batch = output/'family.tsv', output/'batch.json'
     if family.exists() or batch.exists():
-        raise ValueError('Choose a new output directory for the frozen family')
+        raise ValueError('Choose a new output directory for the prepared family')
     write_table(family, rows)
     planned = hypotheses(rows)
     prepared = dict(input_sha256=digest(path), family_sha256=digest(family),

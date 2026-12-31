@@ -123,7 +123,7 @@ def _result(row: Any, where: str, *, has_q: bool) -> None:
     if has_q:
         _number(row["q"], where + ".q", probability=True)
         if row["q"] is not None and row["p"] is None:
-            # Some frozen families deliberately retain unavailable hypotheses
+            # Complete hypothesis families retain unavailable hypotheses
             # with a correction-only placeholder p=1. Preserve their saved q,
             # but require explicit provenance and keep them unevaluable.
             placeholder = row.get("correction_p")

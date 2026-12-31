@@ -54,7 +54,7 @@ class Prepared:
     def __call__(self,func,al,ah,bl,bh,r,order=None):
         if order!=256:
             return self.base(func,al,ah,bl,bh,r,order)
-        # The RC1 fitted empirical marginal has exactly n observations.
+        # The fitted empirical marginal has exactly n observations.
         bounds=np.stack([x.ravel() for x in (al,ah,bl,bh)])
         ids=np.rint(bounds*self.n).astype(np.int64)
         if not np.array_equal(self.bound[ids],bounds):

@@ -4,7 +4,8 @@ from pathlib import Path
 import numpy as np
 from scipy.sparse import issparse
 
-from .spatial import SpatialData, directed_knn
+from .spatial import SpatialData, aggregate_complex_counts, directed_knn
+from .provenance import parse_subunits
 
 
 def _dense(x):
@@ -45,7 +46,8 @@ def _read_graph(path, unit_ids):
 def prepare_h5ad_section(h5ad_path, genes, graph_path, output, *,
                          label_key, coordinates_key='spatial', layer=None, anatomy_key=None,
                          depth_key=None, composition_key=None, coordinates_um_key=None,
-                         k=None, allow_missing_genes=False, raw=False, section_key=None, section_id=None):
+                         k=None, allow_missing_genes=False, raw=False, section_key=None, section_id=None,
+                         complex_agg=None, complex_delimiter=':'):
     """Use one QC-passed section and either its saved graph or an explicit k."""
     try:
         import anndata
@@ -57,6 +59,10 @@ def prepare_h5ad_section(h5ad_path, genes, graph_path, output, *,
         raise ValueError('choose raw.X or a layer')
     if (section_key is None) != (section_id is None):
         raise ValueError('supply --section-key and --section-id together')
+    if complex_agg is not None and complex_agg not in ('min', 'geom'):
+        raise ValueError("complex_agg must be 'min' or 'geom'")
+    if complex_agg is not None and (not isinstance(complex_delimiter, str) or not complex_delimiter):
+        raise ValueError('complex_delimiter must be a nonempty string when complex_agg is set')
     genes = [str(g).strip() for g in genes]
     if not genes or any(not g for g in genes) or len(set(genes)) != len(genes):
         raise ValueError('gene list must contain unique, nonempty identifiers')
@@ -89,10 +95,22 @@ def prepare_h5ad_section(h5ad_path, genes, graph_path, output, *,
         matrix = assay.X if layer is None else a.layers[layer]
         if matrix is None:
             raise ValueError('requested assay has no count matrix')
-        missing = [g for g in genes if g not in assay.var_names]
+        var_set = set(assay.var_names)
+        missing, measured, complex_specs = [], [], {}
+        for g in genes:
+            if g in var_set:
+                measured.append(g)
+            elif complex_agg is not None and complex_delimiter in g:
+                subunits = parse_subunits(g, complex_delimiter)
+                if all(s in var_set for s in subunits):
+                    measured.append(g)
+                    complex_specs[g] = subunits
+                else:
+                    missing.append(g)
+            else:
+                missing.append(g)
         if missing and not allow_missing_genes:
             raise ValueError('requested genes absent from H5AD: ' + ', '.join(missing[:10]))
-        measured = [g for g in genes if g in assay.var_names]
         if label_key not in obs or obs[label_key].isna().any():
             raise ValueError('label column must exist and contain no missing values')
 
@@ -102,11 +120,32 @@ def prepare_h5ad_section(h5ad_path, genes, graph_path, output, *,
 
         xy = aligned(coordinates_key)
         sender, receiver = (directed_knn(xy, k) if k is not None else _read_graph(graph_path, unit_ids))
-        counts, depth = _read_counts(matrix, rows, assay.var_names.get_indexer(measured), depth_key is None)
+        raw_needed = []
+        raw_seen = set()
+        for g in measured:
+            for s in (complex_specs[g] if g in complex_specs else (g,)):
+                if s not in raw_seen:
+                    raw_seen.add(s)
+                    raw_needed.append(s)
+        raw_counts, depth = _read_counts(matrix, rows, assay.var_names.get_indexer(raw_needed), depth_key is None)
+        if not complex_specs:
+            counts = raw_counts
+        else:
+            raw_index = {g: i for i, g in enumerate(raw_needed)}
+            cols = []
+            for g in measured:
+                if g in complex_specs:
+                    idx = [raw_index[s] for s in complex_specs[g]]
+                    cols.append(aggregate_complex_counts(raw_counts[:, idx], method=complex_agg))
+                else:
+                    cols.append(raw_counts[:, raw_index[g]])
+            counts = np.column_stack(cols) if cols else np.empty((len(rows), 0), dtype=raw_counts.dtype)
         source = 'raw.X' if raw else 'X' if layer is None else 'layers/' + layer
         if depth_key is not None:
             depth = obs[depth_key].to_numpy(dtype=float)
         optional = {'total_depth': depth}
+        if complex_specs:
+            optional['derived_genes'] = np.asarray(list(complex_specs), dtype=str)
         if anatomy_key is not None:
             if anatomy_key not in obs or obs[anatomy_key].isna().any():
                 raise ValueError('anatomy key must identify a complete obs column')
@@ -117,6 +156,7 @@ def prepare_h5ad_section(h5ad_path, genes, graph_path, output, *,
         data = SpatialData(counts, np.asarray(measured, dtype=str), xy, obs[label_key].to_numpy(dtype=str),
                            sender, receiver, **optional)
         output.parent.mkdir(parents=True, exist_ok=True)
+        extra_meta = {'complex_agg': complex_agg} if complex_agg is not None else {}
         with output.open('xb') as handle:
             np.savez_compressed(handle, counts=data.counts, genes=data.genes,
                                 coordinates=data.coordinates, labels=data.labels,
@@ -124,7 +164,8 @@ def prepare_h5ad_section(h5ad_path, genes, graph_path, output, *,
                                 missing_genes=np.asarray(missing, dtype=str), count_source=source,
                                 depth_source=source if depth_key is None else 'obs/' + depth_key,
                                 graph_source='saved' if k is None else f'knn:{k}',
-                                section_id='' if section_id is None else str(section_id), **optional)
+                                section_id='' if section_id is None else str(section_id),
+                                **extra_meta, **optional)
     finally:
         a.file.close()
     return output

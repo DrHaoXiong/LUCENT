@@ -1,4 +1,4 @@
-"""Main raw-count-refit calibration with explicit SC baseline, version RC1.
+"""Main raw-count-refit calibration with explicit plug-in (SC) baseline.
 
 The geometry backend fits counts and simulates counts. It receives no truth.
 Decision-only acceleration returns exact bounds on the prescribed finite-MC p.
@@ -91,7 +91,7 @@ def calibrate_count_reference(
     fitted: dict[str, Any] | None = None,
     backend_factory: Callable[[], CountBackend] | None = None,
 ) -> dict[str, Any]:
-    """Compute RC1 p or finite-MC bounds; SC is an explicit baseline option."""
+    """Compute calibrated refit p or finite-MC bounds; SC is an explicit plug-in baseline."""
     return calibrate_count_reference_multi(
         raw, [contrast], values, outside, backend, seed=seed, config=config,
         fitted=fitted, backend_factory=backend_factory,
@@ -115,10 +115,7 @@ def _initial_result(raw, c, values, outside, cfg):
     t = float(_score(c, y)[0])
     result: dict[str, Any] = {
         "method": cfg.method,
-        "version": "RC1",
-        "status": "FROZEN_MAIN" if cfg.method == "raw-count-refit" else "REFERENCE_BASELINE",
-        "implementation_revision": "RC1_MAIN_20261013",
-        "validation_status": "SCOPE_LIMITED",
+        "reference": "common-marginal",
         "score": t,
         "p": None,
         "p_interval": None,
@@ -221,7 +218,7 @@ def calibrate_count_reference_multi(raw, contrasts, values, outside, backend, *,
                 row.update(outer_done=completed, p_interval=[low, high],
                            p=low if completed == cfg.outer_draws else None,
                            reject={str(a): high < a for a in cfg.alphas},
-                           decision_exact_for_frozen_MC_budget=True)
+                           decision_exact_for_mc_budget=True)
             else:
                 continuing.append(i)
         active = continuing

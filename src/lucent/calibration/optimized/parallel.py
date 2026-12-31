@@ -141,7 +141,7 @@ def run_group(
     shallow=(999, 1999),
     deep=(39999, 19999),
     target=20,
-    cutoff=0.02,
+    cutoff=0.005,
     ultra=None,
     ultra_cutoff=0.0001,
     block_size=128,

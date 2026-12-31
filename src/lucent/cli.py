@@ -81,6 +81,10 @@ def main(argv=None):
     prepare.add_argument('--depth-key', help='Use obs totals instead of summing the count matrix')
     prepare.add_argument('--composition-key', help='Aligned composition matrix in obsm')
     prepare.add_argument('--coordinates-um-key', help='Physical coordinates in micrometres in obsm')
+    prepare.add_argument('--complex-agg', choices=('min', 'geom'),
+                         help='Synthesize multi-subunit complex endpoints via limiting-subunit min or zero-preserving geometric mean')
+    prepare.add_argument('--complex-delimiter', default=':',
+                         help='Subunit delimiter for complex endpoints in --genes-file (default: ":")')
     prepare.add_argument('--output', required=True, type=Path)
     report = commands.add_parser('report', help='Export an offline interactive report')
     report.add_argument('--input', required=True, type=Path)
@@ -153,13 +157,14 @@ def main(argv=None):
                        config_sha256=hashlib.sha256(config_bytes).hexdigest()))
         elif args.command == 'map':
             if any(getattr(args, key) is not None for key in ('locus', 'loci_file', 'variant', 'region',
-                    'build', 'mapping_mode', 'evidence', 'source', 'tissue', 'min_score', 'min_pip',
+                    'build', 'mapping_mode', 'evidence', 'source', 'tissue', 'min_score', 'max_score', 'min_pip',
                     'rule', 'export_rule')):
                 run_map(args, read_table, write_json)
             else:
                 window = 50000 if args.window_bp is None else args.window_bp
+                delim = ':' if args.complex_delimiter is None else args.complex_delimiter
                 mapped = core_mapping(read_table(args.variants), read_table(args.genes), window_bp=window)
-                channels, ledger = nominate_channels(mapped, read_table(args.catalogue))
+                channels, ledger = nominate_channels(mapped, read_table(args.catalogue), complex_delimiter=delim)
                 write_json(args.output, {'channels': channels, 'genetic_links': ledger, 'mapping_records': mapped})
         elif args.command == 'prepare-spatial':
             from .prepare import prepare_h5ad_section
@@ -170,7 +175,8 @@ def main(argv=None):
                                  section_key=args.section_key, section_id=args.section_id,
                                  label_key=args.label_key, coordinates_key=args.coordinates_key,
                                  layer=args.layer, anatomy_key=args.anatomy_key, depth_key=args.depth_key,
-                                 composition_key=args.composition_key, coordinates_um_key=args.coordinates_um_key)
+                                 composition_key=args.composition_key, coordinates_um_key=args.coordinates_um_key,
+                                 complex_agg=args.complex_agg, complex_delimiter=args.complex_delimiter)
         else:
             from .report.exporter import main as export
             return export(['--input',str(args.input),'--output',str(args.output)])

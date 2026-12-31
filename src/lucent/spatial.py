@@ -10,6 +10,42 @@ from .calibration import CountCalibrationConfig, calibrate_count_reference
 from .calibration.copula import CountGeometry, GRID_FRACTIONS, GRID_RANGES
 from .calibration.geometry import LazyGeometryModel
 from .calibration.backend import CPUBackend
+from .provenance import parse_subunits
+
+
+def aggregate_complex_counts(counts, method='min'):
+    """Aggregate multi-subunit integer counts into a zero-preserving integer count vector.
+
+    Supported methods:
+      - 'min': limiting-subunit minimum min_m X_{i,m}
+      - 'geom': zero-preserving rounded geometric mean,
+        max(1, round((prod_m X_{i,m})**(1/M))) when all subunits are positive, else 0.
+    """
+    if method not in ('min', 'geom'):
+        raise ValueError("complex aggregation method must be 'min' or 'geom'")
+    arr = np.asarray(counts)
+    if arr.ndim != 2 or arr.shape[1] < 1:
+        raise ValueError('complex counts must be a 2D array with at least one subunit column')
+    if arr.dtype.kind in 'iu':
+        invalid = arr.dtype.kind == 'i' and arr.size > 0 and arr.min() < 0
+    else:
+        invalid = (not np.issubdtype(arr.dtype, np.number) or not np.isfinite(arr).all()
+                   or np.any(arr < 0) or np.any(arr != np.rint(arr)))
+    if invalid:
+        raise ValueError('complex counts must be finite nonnegative integer-valued measurements')
+    if not len(arr):
+        return np.zeros(0, dtype=np.int64)
+    if arr.shape[1] == 1:
+        return arr[:, 0].copy() if arr.dtype.kind in 'iu' else np.rint(arr[:, 0]).astype(np.int64)
+    if method == 'min':
+        out = arr.min(axis=1)
+        return out if out.dtype.kind in 'iu' else np.rint(out).astype(np.int64)
+    out = np.zeros(len(arr), dtype=np.int64)
+    positive = np.all(arr > 0, axis=1)
+    if np.any(positive):
+        geom = np.exp(np.mean(np.log(arr[positive].astype(np.float64)), axis=1))
+        out[positive] = np.maximum(1, np.rint(geom).astype(np.int64))
+    return out
 
 
 @dataclass
@@ -25,6 +61,7 @@ class SpatialData:
     composition: np.ndarray | None = None
     total_depth: np.ndarray | None = None
     coordinates_um: np.ndarray | None = None
+    derived_genes: np.ndarray | None = None
 
     def __post_init__(self):
         self.counts = np.asarray(self.counts)
@@ -65,10 +102,21 @@ class SpatialData:
             self.anatomy = self.anatomy.astype(str, copy=False)
             if any(not name.strip() for name in np.unique(self.anatomy)):
                 raise ValueError('anatomy must contain a named stratum for each observation')
+        if self.derived_genes is not None:
+            self.derived_genes = np.asarray(self.derived_genes, dtype=str)
+            if (self.derived_genes.ndim != 1 or len(set(self.derived_genes)) != len(self.derived_genes)
+                    or not set(self.derived_genes).issubset(set(self.genes))):
+                raise ValueError('derived_genes must be unique identifiers present in genes')
         if self.total_depth is not None:
             self.total_depth = np.asarray(self.total_depth, dtype=float)
+            derived = set(self.derived_genes.tolist()) if self.derived_genes is not None else set()
+            base_mask = np.array([g not in derived for g in self.genes], dtype=bool)
+            base_sum = (self.counts[:, base_mask].sum(axis=1, dtype=float)
+                        if base_mask.any() else np.zeros(n, dtype=float))
+            row_max = (self.counts.max(axis=1).astype(float)
+                       if self.counts.shape[1] else np.zeros(n, dtype=float))
             if (self.total_depth.shape != (n,) or not np.isfinite(self.total_depth).all()
-                    or np.any(self.total_depth < self.counts.sum(axis=1, dtype=float))):
+                    or np.any(self.total_depth < base_sum) or np.any(self.total_depth < row_max)):
                 raise ValueError('total_depth must cover all measured counts for each observation')
         if self.composition is not None:
             self.composition = np.asarray(self.composition, dtype=float)
@@ -81,15 +129,54 @@ class SpatialData:
             if self.coordinates_um.shape != (n, 2) or not np.isfinite(self.coordinates_um).all():
                 raise ValueError('coordinates_um must be a finite n-by-2 array in micrometres')
         # Keep np.savez(..., **vars(section)) pickle-free for older callers.
-        for name in ('anatomy', 'composition', 'total_depth', 'coordinates_um'):
+        for name in ('anatomy', 'composition', 'total_depth', 'coordinates_um', 'derived_genes'):
             if getattr(self, name) is None:
                 delattr(self, name)
+
+    def with_complexes(self, complexes, *, method='min', delimiter=':', allow_missing=False):
+        """Return a new SpatialData appending zero-preserving integer complex columns."""
+        if isinstance(complexes, dict):
+            specs = [(str(name).strip(), tuple(str(s).strip() for s in subs))
+                     for name, subs in complexes.items()]
+        else:
+            specs = [(str(name).strip(), parse_subunits(str(name), delimiter)) for name in complexes]
+        indices = {gene: i for i, gene in enumerate(self.genes)}
+        new_cols, new_names, seen = [], [], set()
+        for name, subunits in specs:
+            if not name or not subunits or any(not s for s in subunits):
+                raise ValueError(f'invalid complex specification: {name!r}')
+            if name in indices or name in seen:
+                continue
+            missing = [s for s in subunits if s not in indices]
+            if missing:
+                if allow_missing:
+                    continue
+                raise ValueError(f'missing subunits for complex {name!r}: ' + ', '.join(missing))
+            col_idx = [indices[s] for s in subunits]
+            new_cols.append(aggregate_complex_counts(self.counts[:, col_idx], method=method))
+            new_names.append(name)
+            seen.add(name)
+        optional = {key: getattr(self, key) for key in
+                    ('anatomy', 'composition', 'total_depth', 'coordinates_um')
+                    if getattr(self, key, None) is not None}
+        existing_derived = (list(self.derived_genes)
+                            if getattr(self, 'derived_genes', None) is not None else [])
+        if not new_cols:
+            if existing_derived:
+                optional['derived_genes'] = np.asarray(existing_derived, dtype=str)
+            return SpatialData(self.counts.copy(), self.genes.copy(), self.coordinates.copy(),
+                               self.labels.copy(), self.sender.copy(), self.receiver.copy(), **optional)
+        stacked = np.column_stack([self.counts, *new_cols])
+        genes = np.concatenate([self.genes, np.asarray(new_names, dtype=str)])
+        optional['derived_genes'] = np.asarray(existing_derived + new_names, dtype=str)
+        return SpatialData(stacked, genes, self.coordinates.copy(), self.labels.copy(),
+                           self.sender.copy(), self.receiver.copy(), **optional)
 
     @classmethod
     def load(cls, path: str | Path):
         with np.load(path, allow_pickle=False) as z:
             required = ('counts', 'genes', 'coordinates', 'labels', 'sender', 'receiver')
-            optional = ('anatomy', 'composition', 'total_depth', 'coordinates_um')
+            optional = ('anatomy', 'composition', 'total_depth', 'coordinates_um', 'derived_genes')
             fields = {key: z[key] for key in required}
             fields.update({key: z[key] for key in optional if key in z.files})
             return cls(**fields)

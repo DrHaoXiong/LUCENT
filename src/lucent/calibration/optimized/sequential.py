@@ -1,4 +1,4 @@
-"""Truncated Besag–Clifford sampling for groups of positive RC1 contrasts.
+"""Truncated Besag–Clifford sampling for groups of positive spatial contrasts.
 
 One call covers one receiver group. For full-family adjustment, retain all
 original family rows; untested or nonpromoted rows receive adjustment input 1.
@@ -66,7 +66,7 @@ def certain_hits(event, cutoffs, inner_budget):
 
 
 def two_stage(raw, values, outside, coeff, ids, group_key, backend, fit, rc, score,
-              shallow=(999, 1999), deep=(39999, 19999), target=20, cutoff=.02,
+              shallow=(999, 1999), deep=(39999, 19999), target=20, cutoff=.005,
               *, round_sampler=rounds):
     """Return shallow and optional deep results in the supplied hypothesis order.
 

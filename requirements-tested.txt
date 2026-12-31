@@ -1,4 +1,4 @@
-# Numerical environment used for frozen CAD replay
+# Tested numerical dependency versions
 numpy==2.4.6
 scipy==1.17.1
 threadpoolctl==3.6.0

@@ -1,0 +1,3 @@
+locus_id	gene_id	build	source	version	variant_id	metric	score	assignment
+L1	G1	GRCh37	SuSiE	demo	1:100:A:G	PIP	0.92	gene_body
+L1	G2	GRCh37	SuSiE	demo	1:200:T:C	PIP	0.08	gene_body
